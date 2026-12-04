@@ -1,0 +1,1838 @@
+import { Input, ALL_FORMATS, BlobSource, CanvasSink } from './vendor/mediabunny.min.mjs';
+import { transcribe, SVC, gpuReady } from './asr.js';
+import { FONTS, fontCss, drawVisual, drawTitle, drawSubtitle, ensureFonts, COLOR0, COLOR_PRESETS, hasColor, FITS, KENBURNS, TRANSITIONS, compose, SUB_PRESETS, OV_STYLES, OV_ANIMS, drawOverlay, LOGO_POS, drawLogo } from './render.js';
+import { analyzeAudio, toB64, fromB64, ENV_RATE, autoThreshold, speechRanges, waveformImage } from './analyze.js';
+import { exportVideo, codecSupported, aacSupported } from './export.js';
+
+const F = window.SRTFMT;
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const uid = () => Math.random().toString(36).slice(2, 10);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const fmtTC = (s, fr = true) => { s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = Math.floor(s % 60), cs = Math.floor((s % 1) * 100), p = n => String(n).padStart(2, '0'); return h + ':' + p(m) + ':' + p(x) + (fr ? '.' + p(cs) : ''); };
+const fmtShort = s => { s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60, p = n => String(n).padStart(2, '0'); return h ? h + ':' + p(m) + ':' + p(Math.floor(x)) : m + ':' + p(Math.floor(x)) + (x % 1 ? '.' + Math.round((x % 1) * 10) : ''); };
+const fmtDur = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ' 小時 ' : '') + (h || m ? m + ' 分 ' : '') + x + ' 秒'; };
+const fmtSize = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e7 ? (b / 1e6).toFixed(0) + ' MB' : (b / 1e6).toFixed(1) + ' MB';
+function toast(t, ms = 2200) { const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), ms); }
+function ask(msg, okText = '確定') {
+  return new Promise(res => {
+    const d = $('askDlg'); $('askMsg').textContent = msg; $('askOk').textContent = okText;
+    const done = v => { d.close(); res(v); };
+    $('askOk').onclick = () => done(true); $('askNo').onclick = () => done(false);
+    d.oncancel = e => { e.preventDefault(); done(false); };
+    d.showModal(); $('askOk').focus();
+  });
+}
+const store = { get(k, d) { try { const v = localStorage.getItem('vedit.' + k); return v == null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('vedit.' + k, v); } catch (e) {} } };
+
+/* =========================================================
+   儲存（IndexedDB）：專案內容 + 影片檔的「捷徑」
+   ========================================================= */
+const DB = (() => {
+  let p = null;
+  const open = () => p || (p = new Promise((res, rej) => { const r = indexedDB.open('vedit', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+  const run = async (mode, fn) => { try { const db = await open(); return await new Promise((res, rej) => { const t = db.transaction('kv', mode), r = fn(t.objectStore('kv')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); } catch (e) { console.warn('儲存失敗', e); return null; } };
+  return { get: k => run('readonly', s => s.get(k)), put: (k, v) => run('readwrite', s => s.put(v, k)), del: k => run('readwrite', s => s.delete(k)) };
+})();
+
+/* =========================================================
+   專案資料
+   ========================================================= */
+const RATIOS = { '16:9': [1920, 1080], '9:16': [1080, 1920], '1:1': [1080, 1080], '4:5': [1080, 1350] };
+let P = newProject();
+const files = new Map();   // assetId -> File（不存進資料庫）
+const handles = new Map(); // assetId -> FileSystemFileHandle
+function newProject() {
+  return { v: 1, id: uid(), name: '未命名專案', ratio: '16:9', assets: [], main: [], music: [], overlays: [], markers: [], logo: null, endFade: 0, subStyle: { size: 5.5, pos: 7, font: 'Noto Sans TC', bold: true, color: '#ffffff', outline: '#000000', outW: 18, box: 'none' }, t: 0 };
+}
+const asset = id => P.assets.find(a => a.id === id);
+const even = v => Math.max(2, Math.round(v / 2) * 2);
+/* 「原比例」：用時間軸上第一支影片的寬高 */
+function origSize() {
+  for (const it of P.main) if (it.type === 'clip' || it.type === 'image') { const a = asset(it.assetId); if (a && a.width && a.height) return [a.width, a.height]; }
+  const a = P.assets.find(x => x.width && x.height); return a ? [a.width, a.height] : [1920, 1080];
+}
+function ratioSize(key) {
+  if (key === 'orig') { const [w, h] = origSize(), s = Math.min(1, 1920 / Math.max(w, h)); return [even(w * s), even(h * s)]; }
+  return RATIOS[key] || RATIOS['16:9'];
+}
+const dims = () => ratioSize(P.ratio);
+const ratioLabel = k => k === 'orig' ? '原比例' : k;
+const sp = it => it.speed || 1;
+const itemDur = it => it.type === 'clip' ? (it.out - it.in) / sp(it) : it.dur;
+const srcAt = (it, t) => it.in + (t - it._s) * sp(it);      // 時間軸時間 → 原始影片時間
+const tlOf = (it, src) => it._s + (src - it.in) / sp(it);   // 原始影片時間 → 時間軸時間
+const musicEnd = m => m.start + m.dur;
+function layout() { let t = 0; for (const it of P.main) { it._s = t; t += itemDur(it); } return t; }
+let total = 0;
+function itemAt(t) {
+  for (let i = 0; i < P.main.length; i++) { const it = P.main[i]; if (t < it._s + itemDur(it) - 1e-6) return i; }
+  return P.main.length - 1;
+}
+
+/* 時間軸上的字幕（字幕跟著原始影片走，剪接後自動對齊） */
+let subsCache = null;
+function tlSubs() {
+  if (subsCache) return subsCache;
+  const out = [];
+  for (const it of P.main) {
+    if (it.type !== 'clip') continue;
+    const a = asset(it.assetId); if (!a || !a.subs) continue;
+    for (const s of a.subs) {
+      if (s.end <= it.in || s.start >= it.out) continue;
+      out.push({ s: tlOf(it, Math.max(s.start, it.in)), e: tlOf(it, Math.min(s.end, it.out)), text: s.text, aid: a.id, sid: s.id, iid: it.id });
+    }
+  }
+  return (subsCache = out);
+}
+function subAt(list, t) {
+  let lo = 0, hi = list.length - 1, ans = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (list[m].s <= t) { ans = m; lo = m + 1; } else hi = m - 1; }
+  return ans >= 0 && list[ans].e > t ? ans : -1;
+}
+
+/* 章節標記：放在影片上的會跟著原始影片走（和字幕一樣） */
+let mkCache = null;
+function tlMarkers() {
+  if (mkCache) return mkCache;
+  const out = [];
+  for (const m of P.markers || []) {
+    if (m.aid) { for (const it of P.main) if (it.type === 'clip' && it.assetId === m.aid && m.src >= it.in - 1e-6 && m.src < it.out) out.push({ t: tlOf(it, m.src), name: m.name, id: m.id }); }
+    else if (m.iid) { const it = P.main.find(x => x.id === m.iid); if (it) out.push({ t: it._s + Math.min(m.off, itemDur(it)), name: m.name, id: m.id }); }
+  }
+  out.sort((a, b) => a.t - b.t); return (mkCache = out);
+}
+
+/* =========================================================
+   復原 / 重做 + 自動儲存
+   ========================================================= */
+const undoStack = [], redoStack = [];
+const snap = () => JSON.stringify({ main: P.main, music: P.music, overlays: P.overlays, markers: P.markers, logo: P.logo ? { ...P.logo, img: undefined } : null, endFade: P.endFade, subs: Object.fromEntries(P.assets.map(a => [a.id, a.subs || null])), ratio: P.ratio, subStyle: P.subStyle });
+function restore(s) {
+  const o = JSON.parse(s); P.main = o.main; P.music = o.music || []; P.overlays = o.overlays || []; P.markers = o.markers || []; P.endFade = o.endFade || 0; P.ratio = o.ratio; P.subStyle = o.subStyle;
+  const img = P.logo && P.logo.img; P.logo = o.logo ? { ...o.logo, img: o.logo.img || img } : null; if (P.logo && !P.logo.img) P.logo = null;
+  for (const a of P.assets) if (a.id in o.subs) a.subs = o.subs[a.id];
+}
+let pendingSnap = null;
+function commit() { undoStack.push(snap()); if (undoStack.length > 150) undoStack.shift(); redoStack.length = 0; }
+function beginEdit() { pendingSnap = snap(); }
+function endEdit() { if (pendingSnap && pendingSnap !== snap()) { undoStack.push(pendingSnap); redoStack.length = 0; } pendingSnap = null; changed(); }
+function undo() { if (!undoStack.length) return; redoStack.push(snap()); restore(undoStack.pop()); afterRestore(); toast('已復原'); }
+function redo() { if (!redoStack.length) return; undoStack.push(snap()); restore(redoStack.pop()); afterRestore(); toast('已重做'); }
+function afterRestore() { try { bindSubStyle(); } catch (e) {} if (sel && sel.kind === 'item' && !P.main.find(i => i.id === sel.id)) sel = null; if (sel && sel.kind === 'music' && !P.music.find(i => i.id === sel.id)) sel = null; if (sel && sel.kind === 'ov' && !P.overlays.find(i => i.id === sel.id)) sel = null; if (sel && sel.kind === 'mk' && !P.markers.find(i => i.id === sel.id)) sel = null; applyRatio(); changed(); }
+
+let saveT = null;
+function changed(opts = {}) {
+  subsCache = null; duckCache = null; mkCache = null;
+  const prevTotal = total; total = layout();
+  // 背景音樂原本放到影片結尾的，影片變長變短時跟著調整
+  if (prevTotal > 0 && Math.abs(prevTotal - total) > 0.01) for (const m of P.music) if (Math.abs(musicEnd(m) - prevTotal) < 0.15 && total > m.start + 0.5) m.dur = total - m.start;
+  if (P.t > total) P.t = total;
+  renderTimeline(); renderInspector(); renderAssets();
+  if (!opts.keepSubs) renderSubList();
+  $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length;
+  $('emptyHint').hidden = P.main.length > 0;
+  $('tcTotal').textContent = fmtTC(total);
+  if (!playing) seekPreview();
+  scheduleSave();
+}
+function scheduleSave() {
+  $('saveState').textContent = '儲存中…';
+  clearTimeout(saveT); saveT = setTimeout(saveNow, 700);
+}
+async function saveNow() {
+  const data = JSON.parse(JSON.stringify(P, (k, v) => k.startsWith('_') ? undefined : v));
+  await DB.put('proj:' + P.id, data);
+  const list = (await DB.get('projList')) || [];
+  const e = { id: P.id, name: P.name, updated: Date.now(), dur: total, clips: P.main.length, poster: (P.assets.find(a => a.poster) || {}).poster || '' };
+  const i = list.findIndex(x => x.id === P.id); if (i >= 0) list[i] = e; else list.unshift(e);
+  await DB.put('projList', list); await DB.put('currentProj', P.id);
+  $('saveState').textContent = '已自動儲存';
+}
+
+/* =========================================================
+   素材：加入影片、讀資訊、縮圖
+   ========================================================= */
+const isImageFile = f => /^image\/(jpeg|png|webp|gif|bmp|avif)/.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name);
+const isMedia = f => /^(video|audio)\//.test(f.type) || /\.(mp4|mov|mkv|webm|m4v|mts|m2ts|mp3|m4a|aac|wav|flac|ogg)$/i.test(f.name) || isImageFile(f);
+/* 圖片：解碼一次後重複使用 */
+const bitmaps = new Map();
+function bitmapFor(aid) {
+  let b = bitmaps.get(aid);
+  if (!b && files.has(aid)) { b = { img: null, p: createImageBitmap(files.get(aid)).then(x => { b.img = x; if (!playing) draw(); return x; }).catch(e => { console.warn(e); }) }; bitmaps.set(aid, b); }
+  return b;
+}
+async function probeImage(file) {
+  const bm = await createImageBitmap(file);
+  const c = document.createElement('canvas'), h = 90; c.height = h; c.width = Math.max(1, Math.round(bm.width * h / bm.height));
+  c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+  const info = { isImage: true, duration: 5, hasVideo: false, hasAudio: false, width: bm.width, height: bm.height, poster: c.toDataURL('image/jpeg', 0.75) };
+  bm.close && bm.close(); return info;
+}
+async function probe(file) {
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
+  try {
+    const vt = await input.getPrimaryVideoTrack(), at = await input.getPrimaryAudioTrack();
+    let duration = 0; try { duration = await input.computeDuration(); } catch (e) {}
+    const info = { duration, hasVideo: !!vt, hasAudio: !!at, width: vt ? vt.displayWidth : 0, height: vt ? vt.displayHeight : 0, poster: '' };
+    if (vt && await vt.canDecode()) {
+      try {
+        const sink = new CanvasSink(vt, { height: 90 });
+        const wc = await sink.getCanvas(Math.min(1, duration / 3)) || await sink.getCanvas(0);
+        if (wc) { const c = document.createElement('canvas'); c.width = wc.canvas.width; c.height = wc.canvas.height; c.getContext('2d').drawImage(wc.canvas, 0, 0); info.poster = c.toDataURL('image/jpeg', 0.7); }
+      } catch (e) { console.warn(e); }
+    } else if (vt) info.cantDecode = vt.codec || '未知';
+    return info;
+  } finally { try { input.dispose && input.dispose(); } catch (e) {} }
+}
+async function addFiles(list, hs) {
+  const arr = [...list].map((f, i) => [f, hs ? hs[i] : null]).filter(([f]) => isMedia(f));
+  if (!arr.length) { toast('沒有可用的影片、聲音或圖片檔'); return; }
+  arr.sort((a, b) => a[0].name.localeCompare(b[0].name, 'zh-Hant', { numeric: true }));
+  let added = 0, relinked = 0;
+  const firstProject = !P.main.length;
+  for (const [f, h] of arr) {
+    const ex = P.assets.find(a => a.name === f.name && a.size === f.size);
+    if (ex) { if (!files.has(ex.id)) { files.set(ex.id, f); if (h) { handles.set(ex.id, h); DB.put('h:' + ex.id, h); } relinked++; } continue; }
+    const a = { id: uid(), name: f.name, size: f.size, duration: 0, subs: null, raw: { segs: [], until: 0, done: false } };
+    files.set(a.id, f); if (h) { handles.set(a.id, h); DB.put('h:' + a.id, h); }
+    a._st = '讀取中…'; P.assets.push(a); renderAssets();
+    try {
+      Object.assign(a, isImageFile(f) ? await probeImage(f) : await probe(f));
+      if (!a.duration) throw new Error('讀不到影片長度');
+      a._st = '';
+      if (firstProject && a.hasVideo && a.width && a.height && P.assets.length === 1) {
+        const ar = a.width / a.height, std = Object.entries(RATIOS).find(([, [w, h]]) => Math.abs(ar / (w / h) - 1) < 0.03);
+        P.ratio = std ? std[0] : 'orig'; applyRatio();
+      }
+      commit();
+      if (a.isImage) { P.main.push(newImageItem(a)); added++; }
+      else if (a.hasVideo) { P.main.push({ id: uid(), type: 'clip', assetId: a.id, in: 0, out: a.duration }); added++; }
+      else if (P.main.length) { const len = total > 0 ? total : a.duration; P.music.push({ id: uid(), assetId: a.id, start: 0, in: 0, out: a.duration, dur: len, volume: 0.35, duck: true, duckLevel: 0.25, fadeIn: 2, fadeOut: 3 }); toast('「' + a.name + '」是聲音檔，已放到背景音樂'); }
+      else toast('「' + a.name + '」是聲音檔，先加入影片後，再按它的「當背景音樂」');
+      if (a.hasAudio) queueEnv(a.id);
+      if (a.cantDecode) a._st = '這台電腦的瀏覽器無法播放這個影片格式（' + a.cantDecode + '）';
+    } catch (e) { console.error(e); a._st = '無法讀取：' + e.message; a._err = true; }
+    changed();
+  }
+  if (added) { toast('已加入 ' + added + ' 支，放在時間軸最後面'); autoZoom(); }
+  if (relinked) { toast('已重新連結 ' + relinked + ' 支影片'); refreshRelink(); ensureEnvAll(); changed(); }
+}
+const newImageItem = a => ({ id: uid(), type: 'image', assetId: a.id, dur: 5, kb: 'in' });
+async function pickFiles() {
+  if (window.showOpenFilePicker) {
+    try {
+      const hs = await showOpenFilePicker({ multiple: true, types: [{ description: '影片、聲音或圖片', accept: { 'image/*': ['.jpg', '.jpeg', '.png', '.webp', '.gif'], 'video/*': ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.mts'], 'audio/*': ['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg'] } }] });
+      const fs = await Promise.all(hs.map(h => h.getFile()));
+      return addFiles(fs, hs);
+    } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  $('fileInput').click();
+}
+$('drop').onclick = pickFiles;
+$('drop').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickFiles(); } };
+$('fileInput').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+const dropEl = $('drop');
+dropEl.ondragover = e => { e.preventDefault(); dropEl.classList.add('over'); };
+dropEl.ondragleave = () => dropEl.classList.remove('over');
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', async e => {
+  e.preventDefault(); dropEl.classList.remove('over');
+  const items = [...(e.dataTransfer.items || [])];
+  if (items.length && items[0].getAsFileSystemHandle) {
+    try {
+      const hs = (await Promise.all(items.map(i => i.kind === 'file' ? i.getAsFileSystemHandle() : null))).filter(h => h && h.kind === 'file');
+      if (hs.length) { const fs = await Promise.all(hs.map(h => h.getFile())); return addFiles(fs, hs); }
+    } catch (err) {}
+  }
+  addFiles(e.dataTransfer.files);
+});
+
+/* 聲音分析（背景慢慢做，做完時間軸會出現波形） */
+const envQueue = []; let envRunning = false;
+function loadEnv(a) { if (a.env && !a._env) { try { a._env = fromB64(a.env); a._wave = waveformImage(a._env); } catch (e) {} } }
+function queueEnv(id) { if (!envQueue.includes(id)) envQueue.push(id); runEnv(); }
+async function runEnv() {
+  if (envRunning) return; envRunning = true;
+  while (envQueue.length) {
+    const id = envQueue.shift(), a = asset(id);
+    if (!a || a.env || !files.has(id) || !a.hasAudio) continue;
+    try {
+      a._ast = '分析聲音 0%'; renderAssets();
+      const env = await analyzeAudio(files.get(id), p => { a._ast = '分析聲音 ' + Math.round(p * 100) + '%'; renderAssetsThrottled(); });
+      if (env) { a.env = toB64(env); a._env = env; a._wave = waveformImage(env); }
+    } catch (e) { console.warn('聲音分析失敗', e); }
+    a._ast = ''; changed();
+  }
+  envRunning = false;
+}
+const envReady = a => !!(a && a._env);
+function ensureEnvAll() { for (const a of P.assets) { loadEnv(a); if (!a.env && a.hasAudio && files.has(a.id)) queueEnv(a.id); } }
+
+function missingAssets() { return P.assets.filter(a => !files.has(a.id) && !a._err); }
+function refreshRelink() {
+  const miss = missingAssets(), box = $('relink');
+  if (!miss.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const canAuto = miss.some(a => handles.has(a.id));
+  box.innerHTML = '<b>有 ' + miss.length + ' 支影片要重新連結</b><br>網頁重新打開後，瀏覽器需要你再允許一次讀取影片。' +
+    '<div class="row wrap" style="margin-top:8px">' + (canAuto ? '<button class="btn sm primary" id="relinkAuto">允許讀取</button>' : '') +
+    '<button class="btn sm" id="relinkPick">選擇影片檔</button></div>';
+  if (canAuto) $('relinkAuto').onclick = async () => {
+    let ok = 0;
+    for (const a of miss) {
+      const h = handles.get(a.id); if (!h) continue;
+      try { if ((await h.requestPermission({ mode: 'read' })) === 'granted') { const f = await h.getFile(); if (f.size === a.size) { files.set(a.id, f); ok++; } } } catch (e) {}
+    }
+    toast(ok ? '已重新連結 ' + ok + ' 支影片' : '沒有成功，請改用「選擇影片檔」');
+    refreshRelink(); ensureEnvAll(); changed();
+  };
+  $('relinkPick').onclick = pickFiles;
+}
+
+function renderAssets() {
+  const ul = $('assetList'); ul.textContent = '';
+  for (const a of P.assets) {
+    const li = document.createElement('li'); li.className = 'asset' + (files.has(a.id) ? '' : ' missing');
+    const st = a._st || a._ast || (!files.has(a.id) ? '需要重新連結' : a.raw && a.raw.done ? '字幕完成 · ' + (a.subs ? a.subs.length : 0) + ' 句' : a.raw && a.raw.until > 0 ? '字幕做到 ' + fmtShort(a.raw.until) + '（可接續）' : '');
+    li.innerHTML = `<div class="thumb" style="background-image:url('${a.poster || ''}')"></div>
+      <div class="nm" title="${esc(a.name)}">${esc(a.name)}</div>
+      <div class="meta">${a.isImage ? '圖片 · ' + a.width + '×' + a.height : a.duration ? fmtDur(a.duration) : ''}${a.size ? ' · ' + fmtSize(a.size) : ''}</div>
+      <div class="meta${a._err ? ' err' : ''}" style="grid-column:1/-1">${esc(st)}</div>
+      ${a._p != null ? `<div class="bar"><i style="width:${(a._p * 100).toFixed(1)}%"></i></div>` : ''}
+      <div class="acts"></div>`;
+    const acts = li.querySelector('.acts');
+    const mk = (t, fn, cls = '') => { const b = document.createElement('button'); b.className = 'btn sm ' + cls; b.textContent = t; b.onclick = fn; acts.append(b); return b; };
+    if (!a._err && a.duration) {
+      if (a.isImage) { mk('加到時間軸', () => { commit(); P.main.push(newImageItem(a)); changed(); toast('已加到最後面'); }); mk('設為 Logo', () => setLogoFromFile(files.get(a.id))); }
+      if (a.hasVideo) mk('加到時間軸', () => { commit(); P.main.push({ id: uid(), type: 'clip', assetId: a.id, in: 0, out: a.duration }); changed(); toast('已加到最後面'); });
+      if (a.hasAudio) mk('當背景音樂', () => addMusic(a));
+      if (a.hasAudio) {
+        if (asrQueue.includes(a.id) || asrRunning === a.id) mk('停止字幕', () => stopAsr(a.id));
+        else mk(a.raw && a.raw.done ? '重新產生字幕' : a.raw && a.raw.until > 0 ? '接續產生字幕' : '自動產生字幕', () => queueAsr(a.id), a.raw && a.raw.done ? '' : 'primary');
+      }
+    }
+    mk('移除', () => removeAsset(a), 'danger');
+    ul.append(li);
+  }
+}
+async function removeAsset(a) {
+  const used = P.main.filter(i => i.assetId === a.id).length + P.music.filter(i => i.assetId === a.id).length;
+  if (!await ask('移除「' + a.name + '」？' + (used ? '\n時間軸上用到它的 ' + used + ' 段也會一起刪掉。' : '') + '\n（原始影片檔不會被刪）')) return;
+  stopAsr(a.id);
+  commit();
+  P.main = P.main.filter(i => i.assetId !== a.id);
+  P.music = P.music.filter(i => i.assetId !== a.id);
+  P.assets = P.assets.filter(x => x !== a);
+  files.delete(a.id); handles.delete(a.id); DB.del('h:' + a.id);
+  const v = vids.get(a.id); if (v) { v.pause(); URL.revokeObjectURL(v.src); vids.delete(a.id); }
+  bitmaps.delete(a.id);
+  if (sel && sel.aid === a.id) sel = null;
+  refreshRelink(); changed();
+}
+
+/* =========================================================
+   自動字幕（排隊，一支一支做）
+   ========================================================= */
+const asrQueue = []; let asrRunning = null, asrCtrl = null;
+function asrCfg() {
+  return { engine: store.get('engine', 'local'), model: $('model').value, apiUrl: $('apiUrl').value.trim(), apiModel: $('apiModel').value.trim(), apiKey: $('apiKey').value.trim() };
+}
+function buildOpts() {
+  const rules = F.parseRules($('rules').value);
+  $('ruleErr').textContent = rules.errors.join('；'); $('ruleErr').className = 'hint' + (rules.errors.length ? ' warn' : '');
+  return { max: Math.max(6, parseInt($('maxLen').value) || 15), fillers: $('fillers').value.split(/[\s,，、]+/).filter(Boolean), rules };
+}
+const buildSubs = segs => F.build(segs, buildOpts()).map(e => ({ id: uid(), start: e.start, end: e.end, text: e.text }));
+async function queueAsr(id) {
+  const a = asset(id); if (!a || !files.has(id)) { toast('請先重新連結這支影片'); return; }
+  if (a.raw.done) {
+    if (!await ask('重新產生會取代這支影片現有的字幕（包含你手動改過的），確定嗎？')) return;
+    a.raw = { segs: [], until: 0, done: false };
+  }
+  if (store.get('engine', 'local') === 'api' && !$('apiKey').value.trim()) { toast('雲端辨識要先到「設定」填 API 金鑰'); switchTab('settings'); return; }
+  if (!asrQueue.includes(id) && asrRunning !== id) asrQueue.push(id);
+  a._st = asrRunning ? '排隊中…' : '準備中…'; renderAssets();
+  runAsr();
+}
+function stopAsr(id) {
+  const i = asrQueue.indexOf(id); if (i >= 0) asrQueue.splice(i, 1);
+  if (asrRunning === id && asrCtrl) asrCtrl.abort();
+  const a = asset(id); if (a && i >= 0) { a._st = ''; a._p = null; } renderAssets();
+}
+async function runAsr() {
+  if (asrRunning) return;
+  let lock = null;
+  try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  while (asrQueue.length) {
+    const id = asrQueue.shift(), a = asset(id); if (!a) continue;
+    asrRunning = id; asrCtrl = new AbortController();
+    try {
+      await transcribe(files.get(id), asrCfg(), a.raw.until, async (segs, until) => {
+        a.raw.segs.push(...segs); a.raw.until = until; scheduleSave();
+      }, (st, p) => { a._st = st; if (p != null) a._p = p; renderAssetsThrottled(); }, asrCtrl.signal);
+      commit();
+      a.raw.done = true; a.subs = buildSubs(a.raw.segs); a._st = ''; a._p = null;
+      toast('「' + a.name + '」的字幕完成了，共 ' + a.subs.length + ' 句');
+      changed();
+    } catch (e) {
+      a._p = null;
+      if (e.name === 'AbortError') a._st = '已停止' + (a.raw.until > 0 ? '，進度已保存' : '');
+      else { console.error(e); a._st = '失敗：' + e.message + (a.raw.until > 0 ? '（進度已保存，可接續）' : ''); }
+      renderAssets(); scheduleSave();
+    }
+  }
+  asrRunning = null; asrCtrl = null;
+  try { lock && lock.release(); } catch (e) {}
+  renderAssets();
+}
+let raT = 0; function renderAssetsThrottled() { const n = performance.now(); if (n - raT > 300) { raT = n; renderAssets(); } }
+
+/* =========================================================
+   預覽播放
+   ========================================================= */
+const screen = $('screen'), sctx = screen.getContext('2d', { alpha: false });
+const vids = new Map();   // 主軌：每個素材一個 <video>
+const mvids = new Map();  // 背景音樂：每段音樂一個 <audio>
+let playing = false, cur = null, clockBase = 0, preloaded = null;
+function mediaEl(tag, f) {
+  const v = document.createElement(tag); v.preload = 'auto'; v.playsInline = true; v.src = URL.createObjectURL(f); v.preservesPitch = true; return v;
+}
+function vidFor(aid) {
+  const f = files.get(aid); if (!f) return null;
+  let v = vids.get(aid);
+  if (!v) {
+    v = mediaEl('video', f);
+    v.addEventListener('seeked', () => { if (!playing) draw(); });
+    v.addEventListener('loadeddata', () => { if (!playing) seekPreview(); });
+    vids.set(aid, v);
+  }
+  return v;
+}
+function musicEl(m) {
+  const f = files.get(m.assetId); if (!f) return null;
+  let e = mvids.get(m.id);
+  if (!e) { e = mediaEl('audio', f); mvids.set(m.id, e); }
+  return e;
+}
+/* 音量走 Web Audio，才能調到 100% 以上 */
+let ac = null; const gains = new WeakMap();
+function audioCtx() { if (!ac) { try { ac = new AudioContext(); } catch (e) {} } if (ac && ac.state === 'suspended') ac.resume().catch(() => {}); return ac; }
+function setGain(v, val) {
+  let g = gains.get(v);
+  if (!g && ac && ac.state === 'running') { try { const src = ac.createMediaElementSource(v); g = ac.createGain(); src.connect(g).connect(ac.destination); gains.set(v, g); } catch (e) {} }
+  if (g) g.gain.setTargetAtTime(Math.max(0, val), ac.currentTime, 0.03); else v.volume = clamp(val, 0, 1);
+}
+const fadeGain = (tl, dur, fi, fo) => Math.max(0, Math.min(1, fi > 0 ? tl / fi : 1, fo > 0 ? (dur - tl) / fo : 1));
+const clipGain = (it, t) => it.muted ? 0 : (it.volume ?? 1) * fadeGain(t - it._s, itemDur(it), it.fadeIn || 0, it.fadeOut || 0);
+
+/* 「有人說話」的曲線（0～1），背景音樂用它自動降低音量 */
+let duckCache = null;
+function duckCurve() {
+  if (duckCache) return duckCache;
+  const n = Math.ceil(total * ENV_RATE) + 1, raw = new Uint8Array(n), list = tlSubs();
+  for (const it of P.main) {
+    if (it.type !== 'clip' || it.muted || (it.volume ?? 1) === 0) continue;
+    const a = asset(it.assetId), i0 = Math.floor(it._s * ENV_RATE), i1 = Math.min(n, Math.ceil((it._s + itemDur(it)) * ENV_RATE));
+    if (envReady(a)) {
+      if (a._thr == null) a._thr = autoThreshold(a._env, 0.5);
+      for (let i = i0; i < i1; i++) { const si = Math.floor(srcAt(it, i / ENV_RATE) * ENV_RATE); if (a._env[si] >= a._thr) raw[i] = 1; }
+    }
+  }
+  for (const s of list) { const a = asset(s.aid); if (envReady(a)) continue; for (let i = Math.floor(s.s * ENV_RATE); i < Math.min(n, Math.ceil(s.e * ENV_RATE)); i++) raw[i] = 1; }
+  const out = new Float32Array(n), att = 1 - Math.exp(-1 / (ENV_RATE * 0.12)), rel = 1 - Math.exp(-1 / (ENV_RATE * 0.7));
+  let v = 0;
+  for (let i = 0; i < n; i++) { const tgt = (raw[i] || raw[i + 1] || raw[i + 2]) ? 1 : 0; v += (tgt - v) * (tgt > v ? att : rel); out[i] = v; }
+  return (duckCache = { rate: ENV_RATE, data: out });
+}
+function duckAt(t) { const d = duckCurve().data, i = Math.floor(t * ENV_RATE); return d[clamp(i, 0, d.length - 1)] || 0; }
+function musicGain(m, t) {
+  const g = (m.volume ?? 0.5) * fadeGain(t - m.start, m.dur, m.fadeIn || 0, m.fadeOut || 0);
+  return m.duck !== false ? g * (1 - (1 - (m.duckLevel ?? 0.25)) * duckAt(t)) : g;
+}
+function syncMusic(force) {
+  const t = P.t;
+  for (const m of P.music) {
+    const e = musicEl(m); if (!e) continue;
+    if (playing && t >= m.start && t < musicEnd(m)) {
+      const len = Math.max(0.05, m.out - m.in), src = m.in + ((t - m.start) % len);
+      if (e.paused || force || Math.abs(e.currentTime - src) > 0.3) { e.currentTime = src; if (e.paused) e.play().catch(() => {}); }
+      setGain(e, musicGain(m, t));
+    } else if (!e.paused) e.pause();
+  }
+  for (const [id, e] of mvids) if (!P.music.find(m => m.id === id)) { e.pause(); URL.revokeObjectURL(e.src); mvids.delete(id); }
+}
+
+function applyRatio() {
+  const [w, h] = dims(); if (screen.width !== w || screen.height !== h) { screen.width = w; screen.height = h; }
+  fitViewer();
+}
+function fitViewer() {
+  const st = document.querySelector('.stage'), vw = $('viewer');
+  const [w, h] = dims();
+  if (matchMedia('(max-width:900px)').matches) { vw.style.width = '100%'; vw.style.height = 'auto'; vw.style.aspectRatio = w + '/' + h; vw.style.maxHeight = '50vh'; if (h > w) { vw.style.width = 'auto'; vw.style.height = '50vh'; vw.style.margin = 'auto'; } return; }
+  const r = st.getBoundingClientRect(), aw = r.width - 24, ah = r.height - 24;
+  const s = Math.min(aw / w, ah / h);
+  vw.style.aspectRatio = ''; vw.style.width = Math.floor(w * s) + 'px'; vw.style.height = Math.floor(h * s) + 'px';
+}
+new ResizeObserver(fitViewer).observe(document.querySelector('.stage'));
+
+const fontsWanted = new Set();
+function needFont(css, text) {
+  const k = css + '|' + text; if (fontsWanted.has(k)) return;
+  fontsWanted.add(k);
+  document.fonts.load(css, text || '字').then(() => { if (!playing) draw(); }).catch(() => {});
+}
+/* ---------- 轉場用的定格畫面（前一段最後一格、下一段第一格） ---------- */
+const pvSinks = new Map(), stills = new Map();
+function pvSink(aid) {
+  let p = pvSinks.get(aid);
+  if (!p && files.has(aid)) {
+    p = (async () => {
+      const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(files.get(aid)) });
+      const vt = await input.getPrimaryVideoTrack(); if (!vt || !(await vt.canDecode())) return null;
+      return { sink: new CanvasSink(vt, { width: Math.min(960, vt.displayWidth) }) };
+    })().catch(() => null);
+    pvSinks.set(aid, p);
+  }
+  return p;
+}
+const stillKey = (it, side) => side + '|' + P.ratio + '|' + JSON.stringify(it, (k, v) => k === '_s' ? undefined : v);
+function getStill(it, side) {
+  const key = stillKey(it, side), c = stills.get(key);
+  if (c) return c === 'pending' ? null : c;
+  if (stills.size > 120) stills.clear();
+  const [W, H] = dims(), cw = Math.round(W / 2), ch = Math.round(H / 2), dur = itemDur(it), tl = side === 'first' ? 0 : dur;
+  const mk = () => { const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch; const g = cv.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, cw, ch); return [cv, g]; };
+  if (it.type === 'title') { const [cv, g] = mk(); drawTitle(g, it, cw, ch); stills.set(key, cv); return cv; }
+  if (it.type === 'image') { const b = bitmapFor(it.assetId); if (b && b.img) { const [cv, g] = mk(); drawVisual(g, b.img, b.img.width, b.img.height, cw, ch, it, tl, dur); stills.set(key, cv); return cv; } return null; }
+  const ps = pvSink(it.assetId); if (!ps) return null;
+  stills.set(key, 'pending');
+  ps.then(async r => {
+    if (!r) { stills.delete(key); return; }
+    const wc = await r.sink.getCanvas(side === 'first' ? it.in : Math.max(it.in, it.out - 0.05));
+    const [cv, g] = mk(); if (wc) drawVisual(g, wc.canvas, wc.canvas.width, wc.canvas.height, cw, ch, it, tl, dur);
+    stills.set(key, cv); if (!playing) draw();
+  }).catch(() => stills.delete(key));
+  return null;
+}
+function itemTrans(i) {
+  const it = P.main[i]; if (!it || !it.trans || it.trans.type === 'none') return null;
+  const prev = P.main[i - 1];
+  const d = Math.min(it.trans.dur || 0.6, itemDur(it) * 0.9, prev ? itemDur(prev) * 0.9 : 1e9);
+  return d > 0.04 ? { type: it.trans.type, d } : null;
+}
+let liveC = null, blackC = null;
+function blackCanvas() { if (!blackC) { blackC = document.createElement('canvas'); blackC.width = blackC.height = 4; const g = blackC.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 4, 4); } return blackC; }
+function renderLive(g, it, W, H) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  const tl = P.t - it._s, dur = itemDur(it);
+  if (it.type === 'title') { needFont(fontCss(it.font, it.bold !== false, 40), it.text); drawTitle(g, it, W, H); return; }
+  if (it.type === 'image') { const b = bitmapFor(it.assetId); if (b && b.img) drawVisual(g, b.img, b.img.width, b.img.height, W, H, it, tl, dur); else if (!files.has(it.assetId)) missingNote(g, W, H); return; }
+  const v = vids.get(it.assetId);
+  if (v && v.readyState >= 2 && v.videoWidth) drawVisual(g, v, v.videoWidth, v.videoHeight, W, H, it, tl, dur);
+  else if (!files.has(it.assetId)) missingNote(g, W, H);
+}
+function missingNote(g, W, H) { g.fillStyle = '#a59a8a'; g.font = fontCss('Noto Sans TC', false, H * 0.04); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('檔案需要重新連結（看「素材」）', W / 2, H / 2); }
+let logoImg = null, logoSrc = '';
+function getLogoImg() {
+  if (!P.logo || !P.logo.img) return null;
+  if (logoSrc !== P.logo.img) { logoSrc = P.logo.img; logoImg = new Image(); logoImg.onload = () => { if (!playing) draw(); }; logoImg.src = P.logo.img; }
+  return logoImg.complete && logoImg.naturalWidth ? logoImg : null;
+}
+let ovBoxes = [];
+/** 把時間 t 的畫面畫到 g（W×H）。ui=true 時是預覽（會記錄疊字位置、畫選取框） */
+function renderFrame(g, W, H, opt = {}) {
+  const t = P.t, ui = !!opt.ui;
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  const i = P.main.length ? itemAt(t) : -1, it = P.main[i];
+  if (it) {
+    const tl = t - it._s, dur = itemDur(it), tIn = itemTrans(i), tOut = itemTrans(i + 1);
+    let done = false;
+    if ((tIn && tl < tIn.d / 2) || (tOut && dur - tl < tOut.d / 2)) {
+      if (!liveC) liveC = document.createElement('canvas');
+      if (liveC.width !== W || liveC.height !== H) { liveC.width = W; liveC.height = H; }
+      renderLive(liveC.getContext('2d'), it, W, H);
+      if (tIn && tl < tIn.d / 2) { const A = i > 0 ? getStill(P.main[i - 1], 'last') : blackCanvas(); if (A) { compose(g, A, liveC, 0.5 + tl / tIn.d, tIn.type, W, H); done = true; } }
+      else { const B = getStill(P.main[i + 1], 'first'); if (B) { compose(g, liveC, B, 0.5 - (dur - tl) / tOut.d, tOut.type, W, H); done = true; } }
+      if (!done) { g.drawImage(liveC, 0, 0); done = true; }
+    }
+    if (!done) renderLive(g, it, W, H);
+  }
+  if (ui) ovBoxes = [];
+  if (opt.overlays !== false) {
+    for (const ov of P.overlays) {
+      if (t < ov.start || t >= ov.start + ov.dur) continue;
+      needFont(fontCss(ov.font || 'Noto Sans TC', ov.bold !== false, 40), ov.text);
+      const bb = drawOverlay(g, ov, W, H, t - ov.start);
+      if (ui) {
+        ovBoxes.push([ov.id, bb]);
+        if (sel && sel.kind === 'ov' && sel.id === ov.id && !playing) { g.save(); g.setLineDash([12, 8]); g.lineWidth = Math.max(2, W / 600); g.strokeStyle = '#f0a64a'; g.strokeRect(bb.x, bb.y, bb.w, bb.h); g.restore(); }
+      }
+    }
+    const lg = getLogoImg(); if (lg) drawLogo(g, lg, P.logo, W, H);
+  }
+  if (P.endFade > 0 && t > total - P.endFade) { g.globalAlpha = clamp((t - (total - P.endFade)) / P.endFade, 0, 1); g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.globalAlpha = 1; }
+  const list = tlSubs(), si = subAt(list, t);
+  if (si >= 0 && opt.subs !== false) { needFont(fontCss(P.subStyle.font || 'Noto Sans TC', P.subStyle.bold !== false, 40), list[si].text); drawSubtitle(g, list[si].text, W, H, P.subStyle); }
+  return si >= 0 ? list[si] : null;
+}
+function draw() {
+  const [W, H] = dims();
+  const cs = renderFrame(sctx, W, H, { ui: true });
+  $('tcNow').textContent = fmtTC(P.t);
+  placePlayhead();
+  highlightSub(cs);
+  if (!$('coverDlg').open) return; drawCoverPreview();
+}
+/* 在預覽畫面上拖曳文字，調整位置 */
+screen.addEventListener('pointerdown', e => {
+  const [W, H] = dims(), r = screen.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+  let hit = null;
+  for (let k = ovBoxes.length - 1; k >= 0; k--) { const [id, b] = ovBoxes[k]; if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { hit = P.overlays.find(o => o.id === id); break; } }
+  if (!hit) return;
+  e.preventDefault(); if (playing) pause();
+  select({ kind: 'ov', id: hit.id }); beginEdit();
+  const ox = hit.x, oy = hit.y, x0 = e.clientX, y0 = e.clientY;
+  const mv = ev => { hit.x = clamp(ox + (ev.clientX - x0) / r.width, 0, 1); hit.y = clamp(oy + (ev.clientY - y0) / r.height, 0, 1); draw(); };
+  const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); endEdit(); };
+  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+});
+function seekPreview() {
+  if (!P.main.length) { draw(); return; }
+  const it = P.main[itemAt(P.t)];
+  for (const [id, v] of vids) if (!it || it.assetId !== id) v.pause();
+  if (it && it.type === 'clip') {
+    const v = vidFor(it.assetId);
+    if (v) { const target = clamp(srcAt(it, P.t), 0, (asset(it.assetId) || {}).duration || 1e9); if (Math.abs(v.currentTime - target) > 0.005) v.currentTime = target; }
+  }
+  draw();
+}
+function setTime(t, follow) { P.t = clamp(t, 0, total); if (playing) { startItem(itemAt(P.t)); syncMusic(true); } else seekPreview(); if (follow) followPlayhead(); }
+
+function startItem(i) {
+  const it = P.main[i]; if (!it) { pause(); return; }
+  cur = { i, it }; preloaded = null;
+  for (const [id, v] of vids) if (it.type !== 'clip' || id !== it.assetId) v.pause();
+  if (it.type === 'image') bitmapFor(it.assetId);
+  if (it.type === 'clip' && files.has(it.assetId)) {
+    const v = vidFor(it.assetId); v.playbackRate = sp(it); v.currentTime = srcAt(it, P.t); setGain(v, clipGain(it, P.t)); v.play().catch(() => {}); cur.v = v;
+  } else clockBase = performance.now() - (P.t - it._s) * 1000;
+}
+function play() {
+  if (!P.main.length) return;
+  audioCtx();
+  if (P.t >= total - 0.02) P.t = 0;
+  playing = true; $('playBtn').textContent = '❚❚'; $('playBtn').setAttribute('aria-label', '暫停');
+  startItem(itemAt(P.t)); syncMusic(true); requestAnimationFrame(tick);
+}
+function pause() {
+  playing = false; for (const v of vids.values()) v.pause(); for (const e of mvids.values()) e.pause();
+  $('playBtn').textContent = '▶'; $('playBtn').setAttribute('aria-label', '播放');
+  scheduleSave(); renderSubList(true);
+}
+function tick() {
+  if (!playing || !cur) return;
+  const it = cur.it, end = it._s + itemDur(it);
+  if (cur.v) { P.t = tlOf(it, cur.v.currentTime); if (cur.v.ended) P.t = end; setGain(cur.v, clipGain(it, P.t)); }
+  else P.t = it._s + (performance.now() - clockBase) / 1000;
+  // 先把下一段準備好，換段比較順
+  const nx = P.main[cur.i + 1];
+  if (nx && nx.type === 'clip' && end - P.t < 1.5 && preloaded !== nx.id && (nx.assetId !== it.assetId || it.type !== 'clip')) {
+    const v = vidFor(nx.assetId); if (v) v.currentTime = nx.in; preloaded = nx.id;
+  }
+  if (nx && end - P.t < 3 && itemTrans(cur.i + 1)) { getStill(nx, 'first'); getStill(it, 'last'); }
+  if (P.t >= end - 1 / 120) {
+    if (!nx) { P.t = total; draw(); pause(); return; }
+    P.t = nx._s; startItem(cur.i + 1);
+  }
+  syncMusic();
+  draw(); followPlayhead();
+  requestAnimationFrame(tick);
+}
+$('playBtn').onclick = () => playing ? pause() : play();
+$('toStart').onclick = () => setTime(0, true);
+
+/* =========================================================
+   時間軸
+   ========================================================= */
+const scrollEl = $('tlScroll'), inner = $('tlInner'), trackMain = $('trackMain'), trackMusic = $('trackMusic'), trackOv = $('trackOv'), trackSubs = $('trackSubs'), ruler = $('ruler');
+let px = 20; // 每秒幾像素
+function minPx() { return Math.max(0.005, (scrollEl.clientWidth - 40) / Math.max(total, 10)); }
+function zoomToPx(z) { const a = minPx(), b = 400; return a * Math.pow(b / a, z / 1000); }
+function pxToZoom(p) { const a = minPx(), b = 400; return clamp(Math.log(p / a) / Math.log(b / a) * 1000, 0, 1000); }
+function setZoom(z, anchorT) {
+  const old = px; $('zoom').value = z; px = zoomToPx(+z);
+  const at = anchorT != null ? anchorT : P.t, screenX = at * old - scrollEl.scrollLeft;
+  renderTimeline(); scrollEl.scrollLeft = at * px - screenX;
+}
+$('zoom').oninput = e => setZoom(+e.target.value);
+function autoZoom() { if (total > 0) setZoom(pxToZoom(Math.max(minPx(), Math.min(40, (scrollEl.clientWidth - 40) / total)))); }
+$('fitBtn').onclick = () => { setZoom(0); scrollEl.scrollLeft = 0; };
+scrollEl.addEventListener('wheel', e => {
+  if (e.ctrlKey || e.metaKey) { e.preventDefault(); const r = scrollEl.getBoundingClientRect(), t = (e.clientX - r.left + scrollEl.scrollLeft) / px; setZoom(clamp(+$('zoom').value - e.deltaY * 1.5, 0, 1000), t); }
+  else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); scrollEl.scrollLeft += e.deltaY; }
+}, { passive: false });
+let scrollRaf = 0;
+scrollEl.addEventListener('scroll', () => { if (!scrollRaf) scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; renderRuler(); renderSubBlocks(); }); });
+
+function renderTimeline() {
+  inner.style.width = Math.max(scrollEl.clientWidth, total * px + 240) + 'px';
+  trackMain.textContent = '';
+  for (const it of P.main) {
+    const d = document.createElement('div');
+    const a = it.type === 'clip' || it.type === 'image' ? asset(it.assetId) : null;
+    d.className = 'item' + (it.type === 'title' ? ' title' : it.type === 'image' ? ' image' : '') + (sel && sel.kind === 'item' && sel.id === it.id ? ' sel' : '') + (a && !files.has(a.id) ? ' missing' : '');
+    d.dataset.id = it.id;
+    d.style.left = (it._s * px) + 'px'; d.style.width = Math.max(3, itemDur(it) * px) + 'px';
+    if (a && files.has(a.id)) {
+      const bg = [], sz = [], ps = [], rp = [];
+      if (a._wave && !it.muted) { bg.push(`url('${a._wave}')`); sz.push(`${a.duration * px / sp(it)}px 45%`); ps.push(`${-it.in * px / sp(it)}px 100%`); rp.push('no-repeat'); }
+      if (a.poster) { bg.push(`url('${a.poster}')`); sz.push('auto 100%'); ps.push('left top'); rp.push('repeat-x'); }
+      d.style.backgroundImage = bg.join(','); d.style.backgroundSize = sz.join(','); d.style.backgroundPosition = ps.join(','); d.style.backgroundRepeat = rp.join(',');
+    }
+    const label = it.type === 'title' ? '文字頁：' + (it.text || '').split('\n')[0] : (a ? (it.type === 'image' ? '圖片：' : '') + a.name : '');
+    const fx = it.type === 'clip' ? [sp(it) !== 1 ? sp(it) + 'x' : '', hasColor(it.color) ? '調色' : '', it.muted ? '靜音' : (it.volume ?? 1) !== 1 ? Math.round((it.volume ?? 1) * 100) + '%' : ''].filter(Boolean).join(' · ') : '';
+    const tr = it.trans && it.trans.type !== 'none' ? `<span class="tr" title="轉場">⧓</span>` : '';
+    d.innerHTML = `<span class="h l"></span>${tr}${fx ? `<span class="fx">${fx}</span>` : ''}<span class="lbl">${esc(label)} · ${fmtShort(itemDur(it))}</span><span class="h r"></span>`;
+    trackMain.append(d);
+  }
+  trackMusic.textContent = '';
+  for (const m of P.music) {
+    const d = document.createElement('div'), a = asset(m.assetId);
+    d.className = 'mitem' + (sel && sel.kind === 'music' && sel.id === m.id ? ' sel' : ''); d.dataset.id = m.id;
+    d.style.left = m.start * px + 'px'; d.style.width = Math.max(3, m.dur * px) + 'px';
+    if (a && a._wave) { d.style.backgroundImage = `url('${a._wave}')`; d.style.backgroundSize = `${(a.duration) * px}px 70%`; d.style.backgroundPosition = `${-m.in * px}px 100%`; d.style.backgroundRepeat = 'no-repeat'; }
+    const loops = m.dur > m.out - m.in + 0.05;
+    d.innerHTML = `<span class="h l"></span><span class="lbl">♪ ${esc(a ? a.name : '')}${loops ? '（重複播放）' : ''} · ${Math.round((m.volume ?? 0.5) * 100)}%${m.duck !== false ? ' · 說話時變小聲' : ''}</span><span class="h r"></span>`;
+    trackMusic.append(d);
+  }
+  trackOv.textContent = '';
+  for (const ov of P.overlays) {
+    const d = document.createElement('div');
+    d.className = 'mitem ov' + (sel && sel.kind === 'ov' && sel.id === ov.id ? ' sel' : ''); d.dataset.id = ov.id;
+    d.style.left = ov.start * px + 'px'; d.style.width = Math.max(3, ov.dur * px) + 'px';
+    d.innerHTML = `<span class="h l"></span><span class="lbl">T ${esc((ov.text || '').split('\n')[0])}</span><span class="h r"></span>`;
+    trackOv.append(d);
+  }
+  renderRuler(); renderSubBlocks(); placePlayhead();
+}
+function renderRuler() {
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+  const step = steps.find(s => s * px >= 80) || 7200, minor = steps.find(s => s * px >= 12 && step % s < 1e-6 && s < step);
+  const a = scrollEl.scrollLeft / px, b = (scrollEl.scrollLeft + scrollEl.clientWidth) / px;
+  let html = '';
+  if (minor) for (let t = Math.floor(a / minor) * minor; t <= b; t += minor) if (Math.abs(t / step - Math.round(t / step)) > 1e-6) html += `<span class="tick minor" style="left:${t * px}px"></span>`;
+  for (let t = Math.floor(a / step) * step; t <= b; t += step) html += `<span class="tick" style="left:${t * px}px">${fmtShort(Math.round(t * 10) / 10)}</span>`;
+  for (const m of tlMarkers()) if (m.t >= a - 2 && m.t <= b) html += `<div class="mk${sel && sel.kind === 'mk' && sel.id === m.id ? ' sel' : ''}" data-id="${m.id}" style="left:${m.t * px}px" title="${esc(m.name)}"><span>${esc(m.name)}</span></div>`;
+  ruler.innerHTML = html;
+}
+function renderSubBlocks() {
+  const list = tlSubs(), a = scrollEl.scrollLeft / px - 5, b = (scrollEl.scrollLeft + scrollEl.clientWidth) / px + 5;
+  let html = '', count = 0;
+  for (let k = 0; k < list.length; k++) {
+    const s = list[k]; if (s.e < a || s.s > b) continue;
+    if (++count > 600) break;
+    const w = (s.e - s.s) * px;
+    html += `<div class="sb${sel && sel.kind === 'sub' && sel.sid === s.sid && sel.iid === s.iid ? ' sel' : ''}" data-k="${k}" style="left:${s.s * px}px;width:${Math.max(2, w - 1)}px">${w > 24 ? esc(s.text) : ''}</div>`;
+  }
+  trackSubs.innerHTML = html;
+}
+function placePlayhead() { $('playhead').style.left = (P.t * px) + 'px'; }
+function followPlayhead() {
+  const x = P.t * px, l = scrollEl.scrollLeft, w = scrollEl.clientWidth;
+  if (x < l || x > l + w - 30) scrollEl.scrollLeft = x - (playing ? 40 : w / 2);
+}
+const xToT = clientX => { const r = scrollEl.getBoundingClientRect(); return clamp((clientX - r.left + scrollEl.scrollLeft) / px, 0, total); };
+
+// 拖曳播放頭
+function scrubStart(e) {
+  e.preventDefault(); const wasPlaying = playing; if (playing) pause();
+  setTime(xToT(e.clientX));
+  const mv = ev => setTime(xToT(ev.clientX)), up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); if (wasPlaying) play(); };
+  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+}
+ruler.addEventListener('pointerdown', e => {
+  const mk = e.target.closest('.mk');
+  if (mk) { e.preventDefault(); const m = tlMarkers().find(x => x.id === mk.dataset.id); select({ kind: 'mk', id: mk.dataset.id }); if (m) setTime(m.t); return; }
+  scrubStart(e);
+});
+trackMain.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.item');
+  if (!el) { select(null); scrubStart(e); return; }
+  const it = P.main.find(x => x.id === el.dataset.id); if (!it) return;
+  if (e.target.classList.contains('h')) return trimStart(e, it, e.target.classList.contains('l') ? 'l' : 'r');
+  dragStart(e, it, el);
+});
+function freeTrack(trackEl, cls, list, kind) {
+  trackEl.addEventListener('pointerdown', e => {
+    const el = e.target.closest('.' + cls);
+    if (!el) { select(null); scrubStart(e); return; }
+    const m = list().find(x => x.id === el.dataset.id); if (!m) return;
+    e.preventDefault(); if (playing) pause();
+    const side = e.target.classList.contains('h') ? (e.target.classList.contains('l') ? 'l' : 'r') : null;
+    const x0 = e.clientX, t0 = xToT(e.clientX), o = { ...m }; let moved = false;
+    select({ kind, id: m.id }, true); renderInspector(); beginEdit();
+    const hasIn = 'in' in m;
+    const mv = ev => {
+      const d = (ev.clientX - x0) / px; if (!moved && Math.abs(ev.clientX - x0) < 4) return; moved = true;
+      if (side === 'l') { const dd = clamp(d, -(hasIn ? Math.min(o.start, o.in) : o.start), o.dur - 0.3); m.start = o.start + dd; if (hasIn) m.in = o.in + dd; m.dur = o.dur - dd; }
+      else if (side === 'r') m.dur = Math.max(0.3, o.dur + d);
+      else m.start = Math.max(0, o.start + d);
+      renderTimeline(); if (kind === 'ov') { P.t = side === 'r' ? m.start + m.dur - 0.01 : m.start + 0.01; seekPreview(); }
+    };
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); endEdit(); if (!moved) setTime(t0); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  });
+}
+freeTrack(trackMusic, 'mitem', () => P.music, 'music');
+freeTrack(trackOv, 'mitem', () => P.overlays, 'ov');
+trackSubs.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.sb');
+  if (!el) { select(null); scrubStart(e); return; }
+  const s = tlSubs()[+el.dataset.k]; if (!s) return;
+  select({ kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }); setTime(s.s + 0.001);
+});
+
+function trimStart(e, it, side) {
+  e.preventDefault(); e.stopPropagation(); if (playing) pause();
+  select({ kind: 'item', id: it.id }, true); beginEdit();
+  const x0 = e.clientX, o = { in: it.in, out: it.out, dur: it.dur }, a = it.type === 'clip' ? asset(it.assetId) : null;
+  const mv = ev => {
+    let d = (ev.clientX - x0) / px;
+    if (it.type === 'clip') {
+      const ds = d * sp(it);
+      if (side === 'l') it.in = clamp(o.in + ds, 0, it.out - 0.1); else it.out = clamp(o.out + ds, it.in + 0.1, a.duration);
+    } else {
+      it.dur = Math.max(0.3, side === 'l' ? o.dur - d : o.dur + d);
+    }
+    subsCache = null; mkCache = null; total = layout(); renderTimeline();
+    P.t = side === 'l' ? it._s : it._s + itemDur(it) - 0.001; seekPreview();
+    $('tcTotal').textContent = fmtTC(total);
+  };
+  const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); endEdit(); };
+  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+}
+function dragStart(e, it, el) {
+  e.preventDefault(); const x0 = e.clientX, t0 = xToT(e.clientX); let moving = false, mark = null, target = -1;
+  const from = P.main.indexOf(it);
+  const mv = ev => {
+    const dx = ev.clientX - x0;
+    if (!moving && Math.abs(dx) < 6) return;
+    if (!moving) { moving = true; if (playing) pause(); el.classList.add('dragging'); mark = document.createElement('div'); mark.className = 'drop-mark'; trackMain.append(mark); }
+    el.style.transform = `translateX(${dx}px)`;
+    const tx = xToT(ev.clientX); target = P.main.length;
+    for (let i = 0; i < P.main.length; i++) { const o = P.main[i]; if (tx < o._s + itemDur(o) / 2) { target = i; break; } }
+    const ref = P.main[target]; mark.style.left = ((ref ? ref._s : total) * px - 1) + 'px';
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+    if (!moving) { select({ kind: 'item', id: it.id }); setTime(t0); return; }
+    let to = target > from ? target - 1 : target;
+    if (to !== from && to >= 0) { commit(); P.main.splice(from, 1); P.main.splice(to, 0, it); }
+    select({ kind: 'item', id: it.id }, true); changed();
+  };
+  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+}
+
+/* =========================================================
+   剪接動作
+   ========================================================= */
+function rawSplit(t) {
+  if (!P.main.length) return false;
+  const i = itemAt(t), it = P.main[i], off = t - it._s, d = itemDur(it);
+  if (off < 0.02 || off > d - 0.02) return false;
+  const b = JSON.parse(JSON.stringify(it)); b.id = uid();
+  b.trans = null;
+  if (it.type === 'clip') { it.out = it.in + off * sp(it); b.in = it.out; b.fadeIn = 0; it.fadeOut = 0; } else { it.dur = off; b.dur = d - off; }
+  P.main.splice(i + 1, 0, b); total = layout(); return true;
+}
+/** 刪掉時間軸上的幾段範圍（[[開始, 結束], ...]），後面自動往前接 */
+function cutRanges(ranges) {
+  const rs = ranges.map(r => [...r]).sort((a, b) => a[0] - b[0]), merged = [];
+  for (const r of rs) { if (merged.length && r[0] - merged[merged.length - 1][1] < 0.3) merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], r[1]); else merged.push(r); }
+  let removed = 0;
+  for (let k = merged.length - 1; k >= 0; k--) {
+    const [a, b] = merged[k];
+    rawSplit(b); rawSplit(a);
+    P.main = P.main.filter(it => { const s0 = it._s, s1 = it._s + itemDur(it); const inside = s0 >= a - 0.03 && s1 <= b + 0.03; if (inside) removed += s1 - s0; return !inside; });
+    total = layout();
+  }
+  return removed;
+}
+function splitAt(t, quiet) {
+  if (!P.main.length) return false;
+  const i = itemAt(t), it = P.main[i], off = t - it._s, d = itemDur(it);
+  if (off < 0.05 || off > d - 0.05) { if (!quiet) toast('播放頭太靠近片段邊緣，不用切'); return false; }
+  commit();
+  const b = JSON.parse(JSON.stringify(it)); b.id = uid(); b.trans = null;
+  if (it.type === 'clip') { it.out = it.in + off * sp(it); b.in = it.out; } else { it.dur = off; b.dur = d - off; }
+  P.main.splice(i + 1, 0, b);
+  if (!quiet) { select({ kind: 'item', id: b.id }, true); changed(); toast('已切成兩段'); }
+  return true;
+}
+function deleteSel() {
+  if (!sel) { toast('先點選要刪除的片段或字幕'); return; }
+  if (sel.kind === 'item') {
+    const i = P.main.findIndex(x => x.id === sel.id); if (i < 0) return;
+    commit(); const it = P.main.splice(i, 1)[0];
+    sel = null; if (P.t > it._s) P.t = it._s; changed(); toast('已刪除，後面的片段自動往前接');
+  } else if (sel.kind === 'mk') {
+    commit(); P.markers = P.markers.filter(m => m.id !== sel.id); sel = null; changed(); toast('已刪除章節標記');
+  } else if (sel.kind === 'ov') {
+    commit(); P.overlays = P.overlays.filter(m => m.id !== sel.id); sel = null; changed(); toast('已刪除疊字');
+  } else if (sel.kind === 'music') {
+    commit(); P.music = P.music.filter(m => m.id !== sel.id); sel = null; changed(); toast('已刪除背景音樂');
+  } else if (sel.kind === 'sub') {
+    const a = asset(sel.aid); if (!a) return;
+    commit(); a.subs = a.subs.filter(s => s.id !== sel.sid); sel = null; changed(); toast('已刪除這句字幕');
+  }
+}
+function addTitle() {
+  if (playing) pause();
+  commit();
+  let idx = P.main.length;
+  if (P.main.length && P.t < total - 0.05) {
+    const i = itemAt(P.t), it = P.main[i], off = P.t - it._s;
+    if (off >= 0.05 && off <= itemDur(it) - 0.05) {
+      const b = JSON.parse(JSON.stringify(it)); b.id = uid(); b.trans = null;
+      if (it.type === 'clip') { it.out = it.in + off * sp(it); b.in = it.out; } else { it.dur = off; b.dur -= off; }
+      P.main.splice(i + 1, 0, b); idx = i + 1;
+    } else idx = off < 0.05 ? i : i + 1;
+  }
+  const t = { id: uid(), type: 'title', dur: 3, text: P.main.length ? '章節標題' : '影片標題', font: 'Noto Sans TC', bold: true, size: 9, color: '#ffffff', bg: '#1f1b16' };
+  P.main.splice(idx, 0, t);
+  total = layout(); P.t = t._s + 0.001;
+  select({ kind: 'item', id: t.id }, true); changed();
+  if (matchMedia('(max-width:900px)').matches) switchTab('props');
+  setTimeout(() => { const ta = document.querySelector('#inspector textarea, [data-pane=props] textarea'); if (ta && !matchMedia('(max-width:900px)').matches) { ta.focus(); ta.select(); } }, 50);
+}
+$('splitBtn').onclick = () => { if (playing) pause(); splitAt(P.t); };
+
+/* ---------- 自動剪停頓 ---------- */
+let silIds = null;
+function silPlan() {
+  const sens = +$('silSens').value, gap = +$('silGap').value, pad = +$('silPad').value;
+  const plan = []; let cut = 0, pieces = 0;
+  for (const it of P.main) {
+    if (it.type !== 'clip' || it.muted || (silIds && !silIds.includes(it.id))) continue;
+    const a = asset(it.assetId); if (!envReady(a)) continue;
+    const thr = autoThreshold(a._env, sens), keep = speechRanges(a._env, it.in, it.out, thr, gap, pad);
+    if (!keep.length) continue;
+    const kept = keep.reduce((x, [p, q]) => x + q - p, 0), lost = (it.out - it.in - kept) / sp(it);
+    if (lost < 0.2) continue;
+    plan.push([it.id, keep]); cut += lost; pieces += Math.max(0, keep.length - 1) + (keep[0][0] > it.in + 0.05 ? 1 : 0) + (keep[keep.length - 1][1] < it.out - 0.05 ? 1 : 0);
+  }
+  return { plan, cut, pieces };
+}
+function updateSil() {
+  $('silSensV').textContent = Math.round(+$('silSens').value * 100) + '%';
+  $('silGapV').textContent = (+$('silGap').value).toFixed(1) + ' 秒';
+  $('silPadV').textContent = (+$('silPad').value).toFixed(2) + ' 秒';
+  const { cut, pieces } = silPlan();
+  $('silInfo').textContent = pieces ? `會剪掉 ${pieces} 段停頓，共省下 ${fmtDur(cut)}（剩 ${fmtDur(total - cut)}）` : '沒有找到要剪的停頓，可以把「要剪多少」往右調。';
+  $('silGo').disabled = !pieces;
+}
+function openSilence(ids) {
+  if (playing) pause();
+  const clips = P.main.filter(it => it.type === 'clip' && (!ids || ids.includes(it.id)));
+  const ready = clips.filter(it => envReady(asset(it.assetId)));
+  if (!clips.length) return toast('時間軸上沒有影片');
+  if (!ready.length) return toast('聲音還在分析中，請等「素材」裡的分析完成');
+  silIds = ids;
+  $('silScope').textContent = (ids ? '只處理選取的這段影片。' : '處理時間軸上全部的影片。') + (ready.length < clips.length ? '（有 ' + (clips.length - ready.length) + ' 段的聲音還在分析，先跳過）' : '');
+  for (const id of ['silSens', 'silGap', 'silPad']) { const v = store.get(id, null); if (v != null) $(id).value = v; }
+  updateSil(); $('silDlg').showModal();
+}
+['silSens', 'silGap', 'silPad'].forEach(id => $(id).addEventListener('input', () => { store.set(id, $(id).value); updateSil(); }));
+$('silNo').onclick = () => $('silDlg').close();
+$('silGo').onclick = () => {
+  const { plan, cut } = silPlan(); if (!plan.length) return;
+  commit();
+  for (const [id, keep] of plan) {
+    const i = P.main.findIndex(x => x.id === id); if (i < 0) continue;
+    const it = P.main[i];
+    const parts = keep.map(([p, q], k) => ({ ...JSON.parse(JSON.stringify(it)), id: k ? uid() : it.id, trans: k ? null : it.trans, in: p, out: q, fadeIn: k === 0 ? it.fadeIn || 0 : 0, fadeOut: k === keep.length - 1 ? it.fadeOut || 0 : 0 }));
+    P.main.splice(i, 1, ...parts);
+  }
+  $('silDlg').close(); sel = null; changed(); autoZoom();
+  toast('已剪掉停頓，省下 ' + fmtDur(cut));
+};
+$('silBtn').onclick = () => openSilence(null);
+$('delBtn').onclick = deleteSel;
+$('addTitleBtn').onclick = addTitle;
+$('addOvBtn').onclick = () => addOverlay();
+$('undoBtn').onclick = undo; $('redoBtn').onclick = redo;
+
+/* =========================================================
+   選取 + 屬性面板
+   ========================================================= */
+let sel = null;
+function select(s, silent) { sel = s; if (!silent) { renderTimeline(); renderInspector(); renderSubList(true); } }
+function inspectorHost() { return matchMedia('(max-width:900px)').matches ? document.querySelector('[data-pane=props]') : $('inspector'); }
+function renderInspector() {
+  const host = inspectorHost(), other = host.id === 'inspector' ? document.querySelector('[data-pane=props]') : $('inspector');
+  other.textContent = '';
+  if (host.contains(document.activeElement) && document.activeElement.matches('input,textarea') && !renderInspector.force) return;
+  renderInspector.force = false;
+  host.textContent = '';
+  const box = document.createElement('div'); box.className = 'insp'; host.append(box);
+  const it = sel && sel.kind === 'item' ? P.main.find(x => x.id === sel.id) : null;
+  if (it && it.type === 'clip') { clipInspector(box, it); appendFrame(box, it); appendTrans(box, it); return; }
+  if (it && it.type === 'image') { imageInspector(box, it); appendFrame(box, it); appendTrans(box, it); return; }
+  if (it && it.type === 'title') { titleInspector(box, it); appendTrans(box, it); return; }
+  const ov = sel && sel.kind === 'ov' ? P.overlays.find(x => x.id === sel.id) : null;
+  if (ov) return ovInspector(box, ov);
+  const mk = sel && sel.kind === 'mk' ? P.markers.find(x => x.id === sel.id) : null;
+  if (mk) return markerInspector(box, mk);
+  if (sel && sel.kind === 'sub') return subInspector(box);
+  const m = sel && sel.kind === 'music' ? P.music.find(x => x.id === sel.id) : null;
+  if (m) return musicInspector(box, m);
+  projectInspector(box);
+}
+function projectInspector(box) {
+  box.innerHTML = `<h2>專案設定</h2><p class="sub">點時間軸上的片段，可以在這裡調整它。</p>
+    <label>畫面比例</label><div class="seg" style="grid-template-columns:1.4fr repeat(4,1fr)" id="ratioSeg">
+    ${['orig', ...Object.keys(RATIOS)].map(r => `<button data-r="${r}" aria-pressed="${P.ratio === r}">${ratioLabel(r)}</button>`).join('')}</div>
+    <p class="hint">原比例：跟影片一樣（${origSize().join('×')}）· 16:9 橫式（YouTube）· 9:16 直式（限動、Reels、Shorts）· 1:1 方形 · 4:5 IG 貼文</p>
+    <dl class="kv"><dt>總長度</dt><dd>${fmtDur(total)}</dd><dt>片段數</dt><dd>${P.main.length}</dd><dt>字幕</dt><dd>${tlSubs().length} 句</dd></dl>
+    <h3>快捷鍵</h3><p class="hint">空白鍵 播放／暫停<br>S 在播放頭切割<br>Delete 刪除選取<br>← → 移動一格（加 Shift 移動 1 秒）<br>Ctrl+Z 復原 · Ctrl+Shift+Z 重做<br>T 插入文字頁 · X 加疊字 · M 章節標記<br>Ctrl+滾輪 縮放時間軸</p>
+    <h3>直式橫式互轉</h3><p class="hint">改了畫面比例後，選一種方式讓舊影片配合新比例：</p>
+    <div class="row wrap"><button class="btn sm" id="allBlur">全部用模糊背景填滿</button><button class="btn sm" id="allCover">全部裁切填滿</button><button class="btn sm" id="allContain">全部完整顯示</button></div>
+    <h3>Logo 浮水印</h3>
+    ${P.logo ? `<div class="row"><img src="${P.logo.img}" alt="Logo" style="max-width:70px;max-height:50px;background:#0006;border-radius:6px;padding:4px"><button class="btn sm danger" id="lgDel">移除 Logo</button></div>
+      <label>位置</label><div class="chips" id="lgPos">${LOGO_POS.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${P.logo.pos === k}">${n}</button>`).join('')}</div>
+      ${slHtml('lgS', '大小', 4, 40, 0.5, P.logo.size || 12)}${slHtml('lgO', '透明度', 10, 100, 1, Math.round((P.logo.opacity ?? 0.85) * 100))}` : ''}
+    <button class="btn sm" id="lgUp">${P.logo ? '換一張 Logo' : '上傳 Logo 圖片'}</button><p class="hint">建議用去背的 PNG。整支影片都會顯示。</p>
+    <h3>結尾</h3>${slHtml('endF', '結尾淡出到黑畫面（秒）', 0, 5, 0.5, P.endFade || 0)}
+    <h3>專案</h3><div class="row wrap"><button class="btn sm" id="pjOpen">我的專案…</button><button class="btn sm" id="pjExp">匯出專案檔（備份）</button></div>
+    <p class="hint">要帶到另一台電腦：匯出專案檔，在另一台電腦的「我的專案」匯入，再重新選一次影片檔。</p>`;
+  const fitAll = f => { commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.tf = { ...(x.tf || {}), fit: f }; changed(); toast('已套用到全部影片和圖片'); };
+  box.querySelector('#allBlur').onclick = () => fitAll('blur'); box.querySelector('#allCover').onclick = () => fitAll('cover'); box.querySelector('#allContain').onclick = () => fitAll('contain');
+  box.querySelector('#lgUp').onclick = () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.onchange = () => inp.files[0] && setLogoFromFile(inp.files[0]); inp.click(); };
+  if (P.logo) {
+    box.querySelector('#lgDel').onclick = () => { commit(); P.logo = null; renderInspector.force = true; changed(); };
+    box.querySelectorAll('#lgPos button').forEach(b => b.onclick = () => { commit(); P.logo.pos = b.dataset.k; renderInspector.force = true; changed(); });
+    bindRange(box.querySelector('#lgS'), v => P.logo.size = v, false, box.querySelector('#lgSV'), v => (+v).toFixed(1) + '%');
+    bindRange(box.querySelector('#lgO'), v => P.logo.opacity = v / 100, false, box.querySelector('#lgOV'), pct);
+  }
+  bindRange(box.querySelector('#endF'), v => P.endFade = v, false, box.querySelector('#endFV'), v => (+v).toFixed(1) + ' 秒');
+  box.querySelectorAll('#ratioSeg button').forEach(b => b.onclick = () => { commit(); P.ratio = b.dataset.r; applyRatio(); changed(); });
+  box.querySelector('#pjOpen').onclick = openProjects;
+  box.querySelector('#pjExp').onclick = () => exportProjectFile();
+}
+function bindRange(el, apply, relayout, label, fmt) {
+  const show = () => { if (label) label.textContent = fmt ? fmt(+el.value) : el.value; };
+  el.addEventListener('pointerdown', beginEdit); el.addEventListener('keydown', beginEdit);
+  el.addEventListener('input', () => {
+    apply(+el.value); show();
+    subsCache = null; duckCache = null;
+    if (relayout) { total = layout(); P.t = clamp(P.t, 0, total); $('tcTotal').textContent = fmtTC(total); }
+    renderTimeline(); if (!playing) seekPreview(); scheduleSave();
+  });
+  el.addEventListener('change', () => { endEdit(); renderInspector.force = true; renderInspector(); });
+  show();
+}
+const pct = v => Math.round(v) + '%', signed = v => (v > 0 ? '+' : '') + Math.round(v);
+function clipInspector(box, it) {
+  const a = asset(it.assetId) || {}, c = it.color || COLOR0;
+  const sl = (id, label, min, max, step, val, fmtv) => `<label>${label} <b id="${id}V" style="float:right;color:var(--ink);font-weight:500"></b></label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}">`;
+  box.innerHTML = `<h2>影片片段</h2><p class="sub">${esc(a.name || '')}</p>
+    <dl class="kv"><dt>長度</dt><dd>${fmtTC(itemDur(it))}</dd><dt>從原始影片</dt><dd>${fmtTC(it.in)} → ${fmtTC(it.out)}</dd><dt>在時間軸</dt><dd>${fmtTC(it._s)} 開始</dd></dl>
+    <div class="row wrap"><button class="btn sm" id="iSplit">✂ 在播放頭切割</button><button class="btn sm" id="iDup">複製一份</button><button class="btn sm danger" id="iDel">刪除</button></div>
+    <div class="row wrap"><button class="btn sm" id="iIn">頭剪到播放頭</button><button class="btn sm" id="iOut">尾剪到播放頭</button></div>
+
+    <h3>調色</h3>
+    <div class="chips" id="cPre">${COLOR_PRESETS.map(([n], k) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
+    ${sl('cB', '亮度', -60, 60, 1, c.bright)}${sl('cC', '對比', -60, 60, 1, c.contrast)}${sl('cS', '飽和度', -100, 100, 1, c.sat)}${sl('cT', '色溫（冷 ↔ 暖）', -100, 100, 1, c.temp)}
+    <div class="row wrap"><button class="btn sm" id="cAll">套用到全部片段</button></div>
+
+    <h3>聲音</h3>
+    ${a.hasAudio ? `${sl('aV', '音量', 0, 200, 1, Math.round((it.volume ?? 1) * 100))}
+    <label class="chk"><input type="checkbox" id="aM" ${it.muted ? 'checked' : ''}> 靜音</label>
+    <div class="grid2"><label>淡入（秒）<input type="number" id="aFi" min="0" max="10" step="0.5" value="${it.fadeIn || 0}"></label><label>淡出（秒）<input type="number" id="aFo" min="0" max="10" step="0.5" value="${it.fadeOut || 0}"></label></div>
+    <div class="row wrap"><button class="btn sm" id="aAll">音量套用到全部片段</button></div>
+    <h3>停頓</h3><p class="hint">${envReady(a) ? '自動找出沒有說話的地方剪掉。' : a.hasAudio ? '聲音分析中，完成後就能用。' : ''}</p>
+    <button class="btn sm" id="sil" ${envReady(a) ? '' : 'disabled'}>剪掉這段的停頓…</button>` : '<p class="hint">這段影片沒有聲音。</p>'}
+
+    <h3>速度</h3>
+    <div class="chips" id="spPre">${[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map(v => `<button class="chip" data-v="${v}" aria-pressed="${sp(it) === v}">${v}x</button>`).join('')}</div>
+    ${sl('spR', '自訂速度', 0.25, 4, 0.05, sp(it))}
+    <p class="hint">變速時聲音會保持原本的音調，不會變成卡通聲。</p>`;
+  const $b = q => box.querySelector(q);
+  $b('#iSplit').onclick = () => splitAt(P.t);
+  $b('#iDel').onclick = deleteSel;
+  $b('#iDup').onclick = () => { commit(); const b = JSON.parse(JSON.stringify(it)); b.id = uid(); b.trans = null; P.main.splice(P.main.indexOf(it) + 1, 0, b); select({ kind: 'item', id: b.id }, true); changed(); };
+  $b('#iIn').onclick = () => { const off = P.t - it._s; if (off <= 0.05 || off >= itemDur(it) - 0.05) return toast('請先把播放頭移到這個片段中間'); commit(); it.in += off * sp(it); P.t = it._s; changed(); };
+  $b('#iOut').onclick = () => { const off = P.t - it._s; if (off <= 0.05 || off >= itemDur(it) - 0.05) return toast('請先把播放頭移到這個片段中間'); commit(); it.out = it.in + off * sp(it); changed(); };
+  const col = () => (it.color = it.color || { ...COLOR0 });
+  bindRange($b('#cB'), v => col().bright = v, false, $b('#cBV'), signed);
+  bindRange($b('#cC'), v => col().contrast = v, false, $b('#cCV'), signed);
+  bindRange($b('#cS'), v => col().sat = v, false, $b('#cSV'), signed);
+  bindRange($b('#cT'), v => col().temp = v, false, $b('#cTV'), signed);
+  $b('#cPre').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.color = { ...COLOR_PRESETS[+b.dataset.k][1] }; renderInspector.force = true; changed(); });
+  $b('#cAll').onclick = () => { commit(); for (const x of P.main) if (x.type === 'clip') x.color = { ...(it.color || COLOR0) }; changed(); toast('已套用到全部片段'); };
+  if (a.hasAudio) {
+    bindRange($b('#aV'), v => it.volume = v / 100, false, $b('#aVV'), pct);
+    $b('#aM').onchange = e => { commit(); it.muted = e.target.checked; changed(); };
+    const num = (id, key) => $b(id).onchange = e => { commit(); it[key] = clamp(parseFloat(e.target.value) || 0, 0, Math.min(10, itemDur(it) / 2)); renderInspector.force = true; changed(); };
+    num('#aFi', 'fadeIn'); num('#aFo', 'fadeOut');
+    $b('#aAll').onclick = () => { commit(); for (const x of P.main) if (x.type === 'clip') { x.volume = it.volume ?? 1; x.muted = !!it.muted; } changed(); toast('已套用到全部片段'); };
+    $b('#sil').onclick = () => openSilence([it.id]);
+  }
+  const setSpeed = v => { const keepSrc = srcAt(it, clamp(P.t, it._s, it._s + itemDur(it))); it.speed = v; total = layout(); P.t = tlOf(it, keepSrc); };
+  $b('#spPre').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); setSpeed(+b.dataset.v); renderInspector.force = true; changed(); });
+  bindRange($b('#spR'), v => setSpeed(v), true, $b('#spRV'), v => (+v).toFixed(2) + 'x');
+}
+function section(box, html) { const d = document.createElement('div'); d.innerHTML = html; box.append(d); return q => d.querySelector(q); }
+const slHtml = (id, label, min, max, step, val) => `<label>${label} <b id="${id}V" style="float:right;color:var(--ink);font-weight:500"></b></label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}">`;
+/* 畫面調整：填滿方式、縮放、位置、旋轉 */
+function appendFrame(box, it) {
+  const tf = it.tf || {}, fit = tf.fit || (it.type === 'image' ? 'cover' : 'contain');
+  const $b = section(box, `<h3>畫面（裁切、縮放、旋轉）</h3>
+    <div class="chips" id="fFit">${FITS.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${fit === k}" title="${n}">${n.split('（')[0]}</button>`).join('')}</div>
+    <p class="hint">${(FITS.find(f => f[0] === fit) || FITS[0])[1]}</p>
+    ${slHtml('fZ', '放大', 1, 3, 0.01, tf.zoom || 1)}${slHtml('fX', '左右位置', -1, 1, 0.01, tf.x || 0)}${slHtml('fY', '上下位置', -1, 1, 0.01, tf.y || 0)}
+    <div class="row wrap"><button class="btn sm" id="fRl">↺ 左轉</button><button class="btn sm" id="fRr">↻ 右轉</button><button class="btn sm" id="fFl">↔ 左右翻轉</button><button class="btn sm" id="fRs">重設</button></div>
+    <div class="row wrap"><button class="btn sm" id="fAll">畫面設定套用到全部</button></div>`);
+  const T = () => (it.tf = it.tf || {});
+  $b('#fFit').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); T().fit = b.dataset.k; renderInspector.force = true; changed(); });
+  bindRange($b('#fZ'), v => T().zoom = v, false, $b('#fZV'), v => (+v).toFixed(2) + 'x');
+  bindRange($b('#fX'), v => T().x = v, false, $b('#fXV'), v => Math.round(v * 100));
+  bindRange($b('#fY'), v => T().y = v, false, $b('#fYV'), v => Math.round(v * 100));
+  $b('#fRl').onclick = () => { commit(); T().rot = ((T().rot || 0) + 270) % 360; changed(); };
+  $b('#fRr').onclick = () => { commit(); T().rot = ((T().rot || 0) + 90) % 360; changed(); };
+  $b('#fFl').onclick = () => { commit(); T().flip = !T().flip; changed(); };
+  $b('#fRs').onclick = () => { commit(); delete it.tf; renderInspector.force = true; changed(); };
+  $b('#fAll').onclick = () => { commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.tf = { ...(it.tf || {}) }; changed(); toast('已套用到全部影片和圖片'); };
+}
+/* 轉場（這段和前一段之間） */
+function appendTrans(box, it) {
+  const i = P.main.indexOf(it), tr = it.trans || { type: 'none', dur: 0.6 }, first = i === 0;
+  const $b = section(box, `<h3>${first ? '開頭進場效果' : '和前一段之間的轉場'}</h3>
+    <div class="chips" id="trT">${TRANSITIONS.filter(([k]) => !first || ['none', 'dissolve', 'black', 'white', 'zoom'].includes(k)).map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${(tr.type || 'none') === k}">${first && k === 'dissolve' ? '從黑畫面淡入' : n}</button>`).join('')}</div>
+    ${tr.type && tr.type !== 'none' ? slHtml('trD', '轉場長度（秒）', 0.2, 2, 0.1, tr.dur || 0.6) : ''}
+    <div class="row wrap"><button class="btn sm" id="trAll">轉場套用到每一段</button></div>`);
+  $b('#trT').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.trans = { type: b.dataset.k, dur: tr.dur || 0.6 }; renderInspector.force = true; changed(); P.t = it._s; setTime(Math.max(0, it._s - 0.4)); });
+  if ($b('#trD')) bindRange($b('#trD'), v => it.trans.dur = v, false, $b('#trDV'), v => (+v).toFixed(1) + ' 秒');
+  $b('#trAll').onclick = () => { commit(); P.main.forEach((x, k) => { if (k > 0) x.trans = { ...(it.trans || { type: 'none' }) }; }); changed(); toast('已套用到每一段之間'); };
+}
+function imageInspector(box, it) {
+  const a = asset(it.assetId) || {};
+  const $b = section(box, `<h2>圖片</h2><p class="sub">${esc(a.name || '')}</p>
+    <label>顯示幾秒</label><input type="number" id="iDur" min="0.3" max="600" step="0.5" value="${+itemDur(it).toFixed(2)}">
+    <h3>動態效果</h3><div class="chips" id="kb">${KENBURNS.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${(it.kb || 'none') === k}">${n}</button>`).join('')}</div>
+    <h3>調色</h3><div class="chips" id="cPre">${COLOR_PRESETS.map(([n], k) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
+    <div class="row wrap"><button class="btn sm" id="iSplit">✂ 在播放頭切割</button><button class="btn sm" id="iDup">複製一份</button><button class="btn sm danger" id="iDel">刪除</button></div>`);
+  $b('#iDur').onchange = e => { const v = parseFloat(e.target.value); if (v > 0) { commit(); it.dur = clamp(v, 0.3, 3600); renderInspector.force = true; changed(); } };
+  $b('#kb').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.kb = b.dataset.k; renderInspector.force = true; changed(); P.t = it._s; setTime(it._s); });
+  $b('#cPre').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.color = { ...COLOR_PRESETS[+b.dataset.k][1] }; changed(); });
+  $b('#iSplit').onclick = () => splitAt(P.t);
+  $b('#iDel').onclick = deleteSel;
+  $b('#iDup').onclick = () => { commit(); const b = JSON.parse(JSON.stringify(it)); b.id = uid(); b.trans = null; P.main.splice(P.main.indexOf(it) + 1, 0, b); select({ kind: 'item', id: b.id }, true); changed(); };
+}
+/* 文字疊加 */
+const OV_POS = [['上方', 0.5, 0.14], ['中間', 0.5, 0.5], ['下方', 0.5, 0.78], ['左下名牌', 0.06, 0.8], ['左上', 0.06, 0.12]];
+function addOverlay() {
+  if (playing) pause();
+  if (!P.main.length) return toast('先加入影片');
+  commit();
+  const start = clamp(P.t, 0, Math.max(0, total - 0.5));
+  const ov = { id: uid(), start, dur: Math.min(4, Math.max(1, total - start)), text: '輸入文字', style: 'box', anim: 'fade', font: 'Noto Sans TC', bold: true, size: 6, color: '#ffffff', bg: 'rgba(0,0,0,.65)', accent: '#f0a64a', x: 0.5, y: 0.14 };
+  P.overlays.push(ov); P.t = start + 0.5; select({ kind: 'ov', id: ov.id }, true); changed();
+  if (matchMedia('(max-width:900px)').matches) switchTab('props');
+  setTimeout(() => { const ta = inspectorHost().querySelector('#oText'); if (ta && !matchMedia('(max-width:900px)').matches) { ta.focus(); ta.select(); } }, 40);
+}
+function ovInspector(box, ov) {
+  const sw = ['#ffffff', '#1b1b1b', '#f0a64a', '#ffe14d', '#e9d8b7', '#2d6a4c', '#c4453a', '#3b6fd8'];
+  const bgs = [['rgba(0,0,0,.65)', '半透明黑'], ['rgba(255,255,255,.9)', '白'], ['#f0a64a', '橘'], ['#2d6a4c', '綠'], ['#c4453a', '紅'], ['#3b6fd8', '藍']];
+  box.innerHTML = `<h2>疊字</h2><p class="sub">浮在影片上的文字。可以直接在預覽畫面上拖曳位置。</p>
+    <label>文字（可以換行）</label><textarea id="oText" rows="2">${esc(ov.text)}</textarea>
+    <label>樣式</label><div class="chips" id="oSty">${OV_STYLES.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${ov.style === k}">${n}</button>`).join('')}</div>
+    <label>出現方式</label><div class="chips" id="oAni">${OV_ANIMS.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${ov.anim === k}">${n}</button>`).join('')}</div>
+    <label>位置</label><div class="chips" id="oPos">${OV_POS.map(([n], k) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
+    <label>字型</label><select id="oFont">${FONTS.map(f => `<option value="${f.id}" ${f.id === ov.font ? 'selected' : ''}>${f.name}</option>`).join('')}</select>
+    <label class="chk"><input type="checkbox" id="oBold" ${ov.bold !== false ? 'checked' : ''}> 粗體</label>
+    ${slHtml('oSize', '字的大小', 2, 16, 0.25, ov.size || 6)}
+    <label>字的顏色</label><div class="colors" id="oCol">${sw.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === ov.color}"></button>`).join('')}<input type="color" value="${/^#/.test(ov.color) ? ov.color : '#ffffff'}" aria-label="自訂顏色"></div>
+    ${['box', 'lower'].includes(ov.style) ? `<label>底色</label><div class="colors" id="oBg">${bgs.map(([c, n]) => `<button style="background:${c}" data-c="${c}" title="${n}" aria-label="${n}" aria-pressed="${c === ov.bg}"></button>`).join('')}</div>` : ''}
+    <div class="grid2"><label>開始（秒）<input type="number" id="oSt" min="0" step="0.1" value="${+ov.start.toFixed(2)}"></label><label>顯示幾秒<input type="number" id="oDu" min="0.3" step="0.1" value="${+ov.dur.toFixed(2)}"></label></div>
+    <div class="row wrap" style="margin-top:10px"><button class="btn sm" id="oHere">移到播放頭</button><button class="btn sm" id="oDup">複製一份</button><button class="btn sm danger" id="oDel">刪除</button></div>`;
+  const $b = q => box.querySelector(q);
+  const live = () => { renderTimeline(); if (!playing) draw(); scheduleSave(); };
+  const ta = $b('#oText'); ta.onfocus = beginEdit; ta.onblur = endEdit; ta.oninput = () => { ov.text = ta.value; live(); };
+  const chips = (id, key) => $b(id).querySelectorAll('button').forEach(b => b.onclick = () => { commit(); ov[key] = b.dataset.k; if (key === 'style' && b.dataset.k === 'lower') { ov.x = 0.06; ov.y = 0.8; } renderInspector.force = true; changed(); });
+  chips('#oSty', 'style'); chips('#oAni', 'anim');
+  $b('#oPos').querySelectorAll('button').forEach(b => b.onclick = () => { const [, x, y] = OV_POS[+b.dataset.k]; commit(); ov.x = x; ov.y = y; changed(); });
+  $b('#oFont').onchange = e => { commit(); ov.font = e.target.value; changed(); };
+  $b('#oBold').onchange = e => { commit(); ov.bold = e.target.checked; changed(); };
+  bindRange($b('#oSize'), v => ov.size = v, false, $b('#oSizeV'), v => (+v).toFixed(1));
+  const colorPick = (id, key) => { const g = $b(id); if (!g) return; g.querySelectorAll('button').forEach(b => b.onclick = () => { commit(); ov[key] = b.dataset.c; renderInspector.force = true; changed(); }); const ci = g.querySelector('input[type=color]'); if (ci) { ci.onfocus = beginEdit; ci.oninput = () => { ov[key] = ci.value; live(); }; ci.onchange = () => { endEdit(); }; } };
+  colorPick('#oCol', 'color'); colorPick('#oBg', 'bg');
+  $b('#oSt').onchange = e => { commit(); ov.start = Math.max(0, parseFloat(e.target.value) || 0); changed(); };
+  $b('#oDu').onchange = e => { commit(); ov.dur = Math.max(0.3, parseFloat(e.target.value) || 1); changed(); };
+  $b('#oHere').onclick = () => { commit(); ov.start = P.t; renderInspector.force = true; changed(); };
+  $b('#oDup').onclick = () => { commit(); const b = { ...ov, id: uid(), start: ov.start + ov.dur }; P.overlays.push(b); select({ kind: 'ov', id: b.id }, true); changed(); };
+  $b('#oDel').onclick = deleteSel;
+}
+/* Logo 浮水印 */
+async function setLogoFromFile(file) {
+  if (!file) return toast('請先重新連結這張圖片');
+  try {
+    const bm = await createImageBitmap(file), s = Math.min(1, 600 / Math.max(bm.width, bm.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bm.width * s); c.height = Math.round(bm.height * s);
+    c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+    commit(); P.logo = { img: c.toDataURL('image/png'), pos: (P.logo && P.logo.pos) || 'tr', size: (P.logo && P.logo.size) || 12, opacity: (P.logo && P.logo.opacity) ?? 0.85 };
+    sel = null; changed(); toast('已設為 Logo，可以在右邊「專案設定」調整位置和大小');
+  } catch (e) { toast('這張圖片讀不出來'); }
+}
+/* ---------- 章節標記 ---------- */
+function addMarker() {
+  if (playing) pause();
+  if (!P.main.length) return toast('時間軸是空的');
+  const it = P.main[itemAt(P.t)];
+  commit();
+  const m = { id: uid(), name: '章節 ' + ((P.markers || []).length + 1) };
+  if (it.type === 'clip') { m.aid = it.assetId; m.src = srcAt(it, P.t); } else { m.iid = it.id; m.off = P.t - it._s; }
+  P.markers = P.markers || []; P.markers.push(m);
+  select({ kind: 'mk', id: m.id }, true); changed();
+  if (matchMedia('(max-width:900px)').matches) switchTab('props');
+  setTimeout(() => { const el = inspectorHost().querySelector('#mkName'); if (el && !matchMedia('(max-width:900px)').matches) { el.focus(); el.select(); } }, 40);
+}
+function markerInspector(box, mk) {
+  const t = (tlMarkers().find(x => x.id === mk.id) || {}).t;
+  box.innerHTML = `<h2>章節標記</h2><p class="sub">${t != null ? '在 ' + fmtTC(t) : '這個位置已經被剪掉了'}</p>
+    <label>章節名稱</label><input id="mkName" value="${esc(mk.name)}">
+    <p class="hint">按上方「章節」可以產生 YouTube 章節時間碼。文字頁的標題也會自動變成章節。</p>
+    <div class="row wrap"><button class="btn sm" id="mkGo">跳到這裡</button><button class="btn sm danger" id="mkDel">刪除</button></div>`;
+  const inp = box.querySelector('#mkName');
+  inp.onfocus = beginEdit; inp.onblur = endEdit; inp.oninput = () => { mk.name = inp.value; mkCache = null; renderRuler(); scheduleSave(); };
+  box.querySelector('#mkGo').onclick = () => t != null && setTime(t, true);
+  box.querySelector('#mkDel').onclick = deleteSel;
+}
+const fmtYT = (t, hours) => { t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), x = t % 60, p = n => String(n).padStart(2, '0'); return hours ? h + ':' + p(m) + ':' + p(x) : p(m) + ':' + p(x); };
+function chapterList() {
+  const list = [];
+  for (const it of P.main) if (it.type === 'title') list.push({ t: it._s, name: (it.text || '').split('\n').map(x => x.trim()).filter(Boolean).join(' ') || '章節' });
+  for (const m of tlMarkers()) list.push({ t: m.t, name: m.name.trim() || '章節' });
+  list.sort((a, b) => a.t - b.t);
+  const out = [];
+  for (const c of list) if (!out.length || c.t - out[out.length - 1].t >= 1) out.push(c);
+  if (!out.length || out[0].t > 0.5) out.unshift({ t: 0, name: '開場' }); else out[0].t = 0;
+  return out;
+}
+function openChapters() {
+  if (!P.main.length) return toast('時間軸是空的');
+  const list = chapterList(), hours = total >= 3600;
+  $('chapList').innerHTML = '';
+  $('chapText').value = list.map(c => fmtYT(c.t, hours) + ' ' + c.name).join('\n');
+  const warn = [];
+  if (list.length < 3) warn.push('YouTube 需要至少 3 個章節才會顯示。可以在時間軸按「⚑ 章節標記」或插入文字頁來增加。');
+  list.forEach((c, k) => { const end = k + 1 < list.length ? list[k + 1].t : total; if (end - c.t < 10) warn.push('「' + c.name + '」不到 10 秒，YouTube 規定每個章節至少 10 秒。'); });
+  $('chapWarn').textContent = warn.join(' '); $('chapWarn').className = 'hint' + (warn.length ? ' warn' : '');
+  $('chapDlg').showModal();
+}
+$('chapBtn').onclick = () => { if (playing) pause(); openChapters(); };
+$('chapClose').onclick = () => $('chapDlg').close();
+$('chapCopy').onclick = async () => { const v = $('chapText').value; try { await navigator.clipboard.writeText(v); toast('已複製，貼到 YouTube 說明欄就好'); } catch (e) { $('chapText').select(); try { document.execCommand('copy'); toast('已複製'); } catch (x) { toast('請手動選取文字複製'); } } };
+$('markBtn').onclick = addMarker;
+
+/* ---------- 擷取封面 ---------- */
+function coverSize(L) { const [w, h] = dims(), s = L / Math.max(w, h); return [even(w * s), even(h * s)]; }
+function renderCover(canvas, L) {
+  const [W, H] = coverSize(L); canvas.width = W; canvas.height = H;
+  const g = canvas.getContext('2d');
+  renderFrame(g, W, H, { subs: $('coverSubs').checked, overlays: $('coverOv').checked });
+  const text = $('coverText').value.trim();
+  if (text) {
+    const col = $('coverColor').value;
+    drawOverlay(g, { text, style: 'big', anim: 'none', font: 'Noto Sans TC', bold: true, size: 8, color: col, outline: col === '#1b1b1b' ? '#ffffff' : '#000000', x: 0.5, y: +$('coverPos').value, dur: 10 }, W, H, 1);
+  }
+}
+function drawCoverPreview() { renderCover($('coverPrev'), 960); }
+$('coverBtn').onclick = () => { if (playing) pause(); if (!P.main.length) return toast('時間軸是空的'); $('coverDlg').showModal(); drawCoverPreview(); };
+['coverText', 'coverPos', 'coverColor', 'coverSubs', 'coverOv'].forEach(id => $(id).addEventListener('input', () => { needFont(fontCss('Noto Sans TC', true, 40), $('coverText').value); drawCoverPreview(); }));
+$('coverClose').onclick = () => $('coverDlg').close();
+$('coverSave').onclick = async () => {
+  await ensureFonts([[fontCss('Noto Sans TC', true, 40), $('coverText').value]]);
+  const c = document.createElement('canvas'); renderCover(c, +$('coverSize').value);
+  const png = $('coverFmt').value === 'png';
+  const blob = await new Promise(r => c.toBlob(r, png ? 'image/png' : 'image/jpeg', 0.92));
+  if (blob && await download(safeName(P.name) + '_封面.' + (png ? 'png' : 'jpg'), blob)) toast('封面已下載');
+};
+
+function musicInspector(box, m) {
+  const a = asset(m.assetId) || {};
+  const sl = (id, label, min, max, step, val) => `<label>${label} <b id="${id}V" style="float:right;color:var(--ink);font-weight:500"></b></label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}">`;
+  box.innerHTML = `<h2>背景音樂</h2><p class="sub">${esc(a.name || '')}</p>
+    <dl class="kv"><dt>從</dt><dd>${fmtTC(m.start)}</dd><dt>到</dt><dd>${fmtTC(musicEnd(m))}</dd><dt>歌曲長度</dt><dd>${fmtTC(m.out - m.in)}</dd></dl>
+    ${sl('mV', '音量', 0, 150, 1, Math.round((m.volume ?? 0.5) * 100))}
+    <label class="chk"><input type="checkbox" id="mD" ${m.duck !== false ? 'checked' : ''}> 有人說話時自動變小聲</label>
+    <div id="mDBox" ${m.duck === false ? 'hidden' : ''}>${sl('mDL', '說話時降到', 0, 80, 1, Math.round((m.duckLevel ?? 0.25) * 100))}</div>
+    <div class="grid2"><label>淡入（秒）<input type="number" id="mFi" min="0" max="15" step="0.5" value="${m.fadeIn ?? 2}"></label><label>淡出（秒）<input type="number" id="mFo" min="0" max="15" step="0.5" value="${m.fadeOut ?? 3}"></label></div>
+    <div class="row wrap" style="margin-top:10px"><button class="btn sm" id="mFill">延長到影片結尾</button><button class="btn sm" id="mHere">移到播放頭</button><button class="btn sm danger" id="mDel">刪除</button></div>
+    <p class="hint">拖曳音樂可以移動位置；拉右邊邊緣可以延長，歌曲比較短時會自動重複播放。${envReady(a) ? '' : ''}</p>`;
+  const $b = q => box.querySelector(q);
+  bindRange($b('#mV'), v => m.volume = v / 100, false, $b('#mVV'), pct);
+  bindRange($b('#mDL'), v => m.duckLevel = v / 100, false, $b('#mDLV'), pct);
+  $b('#mD').onchange = e => { commit(); m.duck = e.target.checked; renderInspector.force = true; changed(); };
+  const num = (id, key) => $b(id).onchange = e => { commit(); m[key] = clamp(parseFloat(e.target.value) || 0, 0, 15); changed(); };
+  num('#mFi', 'fadeIn'); num('#mFo', 'fadeOut');
+  $b('#mFill').onclick = () => { if (total <= m.start) return toast('音樂在影片結尾之後'); commit(); m.dur = total - m.start; renderInspector.force = true; changed(); };
+  $b('#mHere').onclick = () => { commit(); m.start = P.t; renderInspector.force = true; changed(); };
+  $b('#mDel').onclick = deleteSel;
+}
+function addMusic(a) {
+  if (!a.duration) return;
+  commit();
+  const start = P.main.length && P.t < total - 1 ? P.t : 0;
+  const len = total > start ? total - start : a.duration;
+  const m = { id: uid(), assetId: a.id, start, in: 0, out: a.duration, dur: len || a.duration, volume: 0.35, duck: true, duckLevel: 0.25, fadeIn: 2, fadeOut: 3 };
+  P.music.push(m); select({ kind: 'music', id: m.id }, true); changed();
+  toast(len > a.duration + 0.5 ? '已加入背景音樂，歌比影片短，會自動重複播放' : '已加入背景音樂');
+  if (matchMedia('(max-width:900px)').matches) switchTab('props');
+}
+function titleInspector(box, it) {
+  const sw = ['#ffffff', '#1f1b16', '#f0a64a', '#e9d8b7', '#2d6a4c', '#7c5ea8', '#c4453a', '#000000'];
+  box.innerHTML = `<h2>文字頁</h2><p class="sub">片頭、片尾、章節標題</p>
+    <label>文字（可以換行）</label><textarea id="tText" rows="3">${esc(it.text || '')}</textarea>
+    <label>字型</label><select id="tFont">${FONTS.map(f => `<option value="${f.id}" ${f.id === it.font ? 'selected' : ''} style="font-family:'${f.id}'">${f.name}</option>`).join('')}</select>
+    <label class="chk"><input type="checkbox" id="tBold" ${it.bold !== false ? 'checked' : ''}> 粗體</label>
+    <label>字的大小</label><input type="range" id="tSize" min="3" max="22" step="0.5" value="${it.size || 9}">
+    <label>字的顏色</label><div class="colors" id="tColor">${sw.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === it.color}"></button>`).join('')}<input type="color" value="${it.color}" aria-label="自訂顏色"></div>
+    <label>背景顏色</label><div class="colors" id="tBg">${sw.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === it.bg}"></button>`).join('')}<input type="color" value="${it.bg}" aria-label="自訂背景顏色"></div>
+    <label>顯示幾秒</label><input type="number" id="tDur" min="0.3" max="600" step="0.5" value="${+itemDur(it).toFixed(2)}">
+    <div class="row wrap" style="margin-top:12px"><button class="btn sm" id="tDup">複製一份</button><button class="btn sm danger" id="tDel">刪除</button></div>`;
+  const live = (fn) => { fn(); total = layout(); renderTimeline(); if (!playing) draw(); scheduleSave(); };
+  const ta = box.querySelector('#tText');
+  ta.onfocus = beginEdit; ta.onblur = () => { endEdit(); };
+  ta.oninput = () => live(() => it.text = ta.value);
+  box.querySelector('#tFont').onchange = e => { commit(); it.font = e.target.value; changed(); };
+  box.querySelector('#tBold').onchange = e => { commit(); it.bold = e.target.checked; changed(); };
+  const sz = box.querySelector('#tSize'); sz.onpointerdown = beginEdit; sz.oninput = () => live(() => it.size = +sz.value); sz.onchange = endEdit;
+  const colorPick = (id, key) => {
+    const g = box.querySelector(id);
+    g.querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it[key] = b.dataset.c; renderInspector.force = true; changed(); });
+    const ci = g.querySelector('input'); ci.onfocus = beginEdit; ci.oninput = () => live(() => it[key] = ci.value); ci.onchange = () => { endEdit(); renderInspector.force = true; renderInspector(); };
+  };
+  colorPick('#tColor', 'color'); colorPick('#tBg', 'bg');
+  const du = box.querySelector('#tDur'); du.onchange = () => { const v = parseFloat(du.value); if (v > 0) { commit(); it.dur = clamp(v, 0.3, 3600); renderInspector.force = true; changed(); } };
+  box.querySelector('#tDel').onclick = deleteSel;
+  box.querySelector('#tDup').onclick = () => { commit(); const b = { ...it, id: uid(), trans: null }; P.main.splice(P.main.indexOf(it) + 1, 0, b); select({ kind: 'item', id: b.id }, true); changed(); };
+}
+function subInspector(box) {
+  const a = asset(sel.aid), s = a && a.subs && a.subs.find(x => x.id === sel.sid);
+  const it = P.main.find(x => x.id === sel.iid);
+  if (!s || !it) { sel = null; return projectInspector(box); }
+  const toTl = st => tlOf(it, st);
+  box.innerHTML = `<h2>字幕</h2><p class="sub">${esc(a.name)}</p>
+    <label>文字</label><textarea id="sText" rows="2">${esc(s.text)}</textarea>
+    <label>開始</label><div class="nudge"><button class="btn sm" data-k="start" data-d="-0.1">−0.1</button><span>${fmtTC(toTl(s.start))}</span><button class="btn sm" data-k="start" data-d="0.1">+0.1</button><button class="btn sm" data-k="start" data-ph="1">設在播放頭</button></div>
+    <label>結束</label><div class="nudge"><button class="btn sm" data-k="end" data-d="-0.1">−0.1</button><span>${fmtTC(toTl(s.end))}</span><button class="btn sm" data-k="end" data-d="0.1">+0.1</button><button class="btn sm" data-k="end" data-ph="1">設在播放頭</button></div>
+    <div class="row wrap" style="margin-top:12px"><button class="btn sm" id="sSplit">在播放頭拆成兩句</button><button class="btn sm danger" id="sDel">刪除這句字幕</button></div>
+    <button class="btn sm danger" id="sCut" style="margin-top:6px">刪掉這句（影片一起刪）</button>
+    <p class="hint">字幕跟著原始影片走：剪掉或移動片段，字幕會自動對齊。</p>`;
+  const ta = box.querySelector('#sText');
+  ta.onfocus = beginEdit; ta.onblur = endEdit;
+  ta.oninput = () => { s.text = ta.value; subsCache = null; renderSubBlocks(); if (!playing) draw(); syncSubRow(s); scheduleSave(); };
+  box.querySelectorAll('.nudge button').forEach(b => b.onclick = () => {
+    commit(); const k = b.dataset.k;
+    let v = b.dataset.ph ? srcAt(it, P.t) : s[k] + parseFloat(b.dataset.d);
+    if (k === 'start') s.start = clamp(v, 0, s.end - 0.1); else s.end = Math.max(s.start + 0.1, v);
+    a.subs.sort((x, y) => x.start - y.start); renderInspector.force = true; changed();
+  });
+  box.querySelector('#sDel').onclick = deleteSel;
+  box.querySelector('#sCut').onclick = () => { const t = tlSubs().find(x => x.sid === s.id && x.iid === it.id); if (!t) return; if (playing) pause(); commit(); cutRanges([[t.s, t.e]]); sel = null; P.t = Math.min(t.s, total); changed(); toast('已刪掉這句和對應的影片'); };
+  box.querySelector('#sSplit').onclick = () => {
+    const at = srcAt(it, P.t); if (at <= s.start + 0.1 || at >= s.end - 0.1) return toast('請先把播放頭移到這句字幕中間');
+    commit(); const cs = [...s.text], cut = Math.max(1, Math.round(cs.length * (at - s.start) / (s.end - s.start)));
+    const b = { id: uid(), start: at, end: s.end, text: cs.slice(cut).join('') }; s.end = at; s.text = cs.slice(0, cut).join('');
+    a.subs.splice(a.subs.indexOf(s) + 1, 0, b); renderInspector.force = true; changed();
+  };
+}
+
+/* =========================================================
+   字幕清單
+   ========================================================= */
+let subRowsKey = '';
+function renderSubList(onlyMarks) {
+  const list = tlSubs(), q = $('subSearch').value.trim();
+  $('subCount').textContent = list.length ? '共 ' + list.length + ' 句' + (q ? '（篩選中）' : '') : '還沒有字幕。到「素材」按「自動產生字幕」，或按「＋ 新增字幕」自己打。';
+  const key = list.map(s => s.sid + s.iid).join(',') + '|' + q + '|' + textMode;
+  const ol = $('subList');
+  if (onlyMarks && key === subRowsKey) { markSubRows(); return; }
+  subRowsKey = key; ol.textContent = '';
+  const frag = document.createDocumentFragment();
+  list.forEach((s, k) => {
+    if (q && !s.text.includes(q)) return;
+    const li = document.createElement('li'); li.dataset.k = k; li.dataset.sid = s.sid; li.dataset.iid = s.iid;
+    const key = s.sid + '|' + s.iid;
+    li.innerHTML = `${textMode ? `<input type="checkbox" class="pick" aria-label="勾選" ${picked.has(key) ? 'checked' : ''}>` : ''}<button class="t" title="跳到這裡">${fmtShort(s.s)}</button><input value="${esc(s.text)}" aria-label="字幕文字">`;
+    if (textMode) li.style.gridTemplateColumns = 'auto auto minmax(0,1fr)';
+    frag.append(li);
+  });
+  ol.append(frag); markSubRows();
+}
+function markSubRows() {
+  document.querySelectorAll('#subList li.sel').forEach(li => li.classList.remove('sel'));
+  if (sel && sel.kind === 'sub') { const li = document.querySelector(`#subList li[data-sid="${sel.sid}"][data-iid="${sel.iid}"]`); if (li) li.classList.add('sel'); }
+}
+let lastHi = null;
+function highlightSub(s) {
+  const key = s ? s.sid + '|' + s.iid : null; if (key === lastHi) return; lastHi = key;
+  document.querySelectorAll('#subList li.cur').forEach(li => li.classList.remove('cur'));
+  if (!s) return;
+  const li = document.querySelector(`#subList li[data-sid="${s.sid}"][data-iid="${s.iid}"]`);
+  if (li) { li.classList.add('cur'); if ($('subFollow').checked && playing && !document.querySelector('[data-pane=subs]').hidden) li.scrollIntoView({ block: 'nearest' }); }
+}
+function syncSubRow(s) { document.querySelectorAll(`#subList li[data-sid="${s.id}"] input`).forEach(i => { if (i !== document.activeElement) i.value = s.text; }); }
+let textMode = false; const picked = new Set();
+function updatePicked() { $('teCount').textContent = picked.size ? '已勾選 ' + picked.size + ' 句' : '勾選要刪掉的句子（可以先搜尋）'; $('teCut').disabled = !picked.size; }
+$('textEdit').onchange = e => { textMode = e.target.checked; picked.clear(); $('textEditBar').hidden = !textMode; updatePicked(); renderSubList(); };
+$('teClear').onclick = () => { picked.clear(); updatePicked(); renderSubList(); subRowsKey = ''; renderSubList(); };
+$('teCut').onclick = () => {
+  const ranges = tlSubs().filter(s => picked.has(s.sid + '|' + s.iid)).map(s => [s.s, s.e]);
+  if (!ranges.length) return;
+  if (playing) pause();
+  commit(); const removed = cutRanges(ranges); picked.clear(); updatePicked(); sel = null; subRowsKey = ''; changed();
+  toast('已刪掉 ' + ranges.length + ' 句和對應的影片，共 ' + fmtDur(removed));
+};
+$('subList').addEventListener('change', e => {
+  if (!e.target.classList.contains('pick')) return;
+  const s = tlSubs()[+e.target.closest('li').dataset.k]; if (!s) return;
+  const key = s.sid + '|' + s.iid; e.target.checked ? picked.add(key) : picked.delete(key); updatePicked();
+});
+$('subList').addEventListener('click', e => {
+  if (e.target.classList.contains('pick')) return;
+  const li = e.target.closest('li'); if (!li) return; const s = tlSubs()[+li.dataset.k]; if (!s) return;
+  if (e.target.classList.contains('t')) { setTime(s.s + 0.001, true); }
+  select({ kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }, true); renderTimeline(); renderInspector(); markSubRows();
+  if (!playing && !e.target.matches('input')) setTime(s.s + 0.001, true);
+});
+$('subList').addEventListener('focusin', e => { if (e.target.matches('input:not(.pick)')) { beginEdit(); const s = tlSubs()[+e.target.closest('li').dataset.k]; if (s && !playing) setTime(s.s + 0.001, true); } });
+$('subList').addEventListener('focusout', e => { if (e.target.matches('input:not(.pick)')) endEdit(); });
+$('subList').addEventListener('input', e => {
+  if (e.target.classList.contains('pick')) return;
+  const li = e.target.closest('li'), s = tlSubs()[+li.dataset.k]; if (!s) return;
+  const a = asset(s.aid), o = a.subs.find(x => x.id === s.sid); if (!o) return;
+  o.text = e.target.value; s.text = o.text; renderSubBlocks(); if (!playing) draw(); scheduleSave();
+});
+$('subList').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const li = e.target.closest('li'), nx = e.key === 'ArrowUp' ? li.previousElementSibling : li.nextElementSibling;
+    if (nx) { e.preventDefault(); nx.querySelector('input:not(.pick)').focus(); }
+  }
+});
+$('subSearch').oninput = () => renderSubList();
+$('subAdd').onclick = () => {
+  if (!P.main.length) return toast('時間軸是空的');
+  const it = P.main[itemAt(P.t)];
+  if (it.type !== 'clip') return toast('播放頭在文字頁上，請移到影片片段再新增字幕');
+  const a = asset(it.assetId), at = srcAt(it, P.t);
+  commit(); if (!a.subs) a.subs = [];
+  const nxt = a.subs.find(s => s.start > at);
+  const s = { id: uid(), start: at, end: Math.min(at + 2, nxt ? nxt.start : at + 2, it.out), text: '新字幕' };
+  if (s.end - s.start < 0.2) s.end = at + 0.5;
+  a.subs.push(s); a.subs.sort((x, y) => x.start - y.start);
+  if (!a.raw.done) a.raw.done = a.raw.segs.length > 0;
+  select({ kind: 'sub', aid: a.id, sid: s.id, iid: it.id }, true); changed();
+  setTimeout(() => { const ta = inspectorHost().querySelector('#sText'); if (ta) { ta.focus(); ta.select(); } }, 30);
+};
+function srtText() { return F.toSRT(tlSubs().map(s => ({ start: s.s, end: s.e, text: s.text })), 'auto', total); }
+async function download(name, blob) {
+  // 在 Claude 預覽裡要透過平台下載；正式網址直接下載
+  const dl = window.claude && window.claude.use ? await window.claude.use('downloads').catch(() => null) : null;
+  if (dl) {
+    try { await dl.save({ filename: /\.srt$/i.test(name) ? name + '.txt' : name, data: blob }); return true; }
+    catch (e) { if (e && e.code !== 'declined') toast('無法下載：' + ((e && (e.message || e.code)) || e)); return false; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true;
+}
+$('subSrt').onclick = () => { if (!tlSubs().length) return toast('還沒有字幕'); download(safeName(P.name) + '.srt', new Blob([srtText()], { type: 'text/plain;charset=utf-8' })); };
+const safeName = s => (s || '影片').replace(/[\\/:*?"<>|]+/g, '_').trim() || '影片';
+
+/* =========================================================
+   分頁、設定
+   ========================================================= */
+function switchTab(name) {
+  document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === name));
+  document.querySelectorAll('.tabpane').forEach(p => p.hidden = p.dataset.pane !== name);
+  if (name === 'props') { renderInspector.force = true; renderInspector(); }
+  if (name === 'subs') renderSubList();
+}
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+function setEngine(e) { store.set('engine', e); $('engLocal').setAttribute('aria-pressed', e === 'local'); $('engApi').setAttribute('aria-pressed', e === 'api'); $('localBox').hidden = e !== 'local'; $('apiBox').hidden = e !== 'api'; }
+$('engLocal').onclick = () => setEngine('local'); $('engApi').onclick = () => setEngine('api');
+for (const id of ['model', 'svc', 'apiUrl', 'apiModel', 'apiKey', 'maxLen', 'fillers', 'rules']) {
+  const el = $(id), v = store.get(id, null); if (v != null) el.value = v;
+  el.addEventListener('change', () => store.set(id, el.value));
+}
+function fillSvc(force) { const s = SVC[$('svc').value]; if (s && (force || !$('apiUrl').value)) { $('apiUrl').value = s[0]; $('apiModel').value = s[1]; store.set('apiUrl', s[0]); store.set('apiModel', s[1]); } }
+$('svc').addEventListener('change', () => fillSvc(true)); fillSvc(false); setEngine(store.get('engine', 'local'));
+$('rules').addEventListener('input', buildOpts);
+$('reflow').onclick = async () => {
+  const done = P.assets.filter(a => a.raw && a.raw.done && a.raw.segs.length);
+  if (!done.length) return toast('還沒有自動產生的字幕');
+  if (!await ask('依新規則重新排版 ' + done.length + ' 支影片的字幕？手動改過的字會被覆蓋。')) return;
+  commit(); for (const a of done) a.subs = buildSubs(a.raw.segs); changed(); toast('已重新排版');
+};
+gpuReady.then(g => { $('devInfo').textContent = g ? '已偵測到顯示卡加速（WebGPU）。' : '這個瀏覽器沒有顯示卡加速，本機辨識會很慢。建議用電腦版 Chrome／Edge，或改用雲端。'; if (!g) $('devInfo').classList.add('warn'); });
+function bindSubStyle() {
+  const st = P.subStyle, box = $('subStyleBox');
+  const sw = ['#ffffff', '#ffe14d', '#f0a64a', '#9be7c4', '#1b1b1b'], ow = ['#000000', '#ffffff', '#e8590c', '#2d6a4c', '#3b6fd8'];
+  box.innerHTML = `<div class="chips" id="ssPre">${SUB_PRESETS.map(([n], k) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
+    <label>字型</label><select id="ssFont">${FONTS.map(f => `<option value="${f.id}" ${f.id === (st.font || 'Noto Sans TC') ? 'selected' : ''}>${f.name}</option>`).join('')}</select>
+    <label class="chk"><input type="checkbox" id="ssBold" ${st.bold !== false ? 'checked' : ''}> 粗體</label>
+    ${slHtml('ssSize', '大小', 3, 10, 0.25, st.size || 5.5)}${slHtml('ssPos', '離底部的距離', 2, 45, 1, st.pos ?? 7)}
+    <label>字的顏色</label><div class="colors" id="ssCol">${sw.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === st.color}"></button>`).join('')}<input type="color" value="${st.color || '#ffffff'}" aria-label="自訂顏色"></div>
+    <label>外框顏色</label><div class="colors" id="ssOut">${ow.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === st.outline}"></button>`).join('')}</div>
+    ${slHtml('ssOw', '外框粗細', 0, 40, 1, st.outW ?? 18)}
+    <label>底框</label><div class="chips" id="ssBox">${[['none', '無'], ['dark', '半透明黑底'], ['light', '白底']].map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${(st.box || 'none') === k}">${n}</button>`).join('')}</div>
+    <p class="hint">樣式會套用到全部字幕，預覽畫面上馬上看得到。</p>`;
+  const $b = q => box.querySelector(q), redo = () => { bindSubStyle(); if (!playing) draw(); };
+  $b('#ssPre').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); Object.assign(st, SUB_PRESETS[+b.dataset.k][1]); if (!SUB_PRESETS[+b.dataset.k][1].shadow) delete st.shadow; scheduleSave(); redo(); });
+  $b('#ssFont').onchange = e => { commit(); st.font = e.target.value; scheduleSave(); redo(); };
+  $b('#ssBold').onchange = e => { commit(); st.bold = e.target.checked; scheduleSave(); redo(); };
+  const rng = (id, key, fmt) => { const el = $b('#' + id), lab = $b('#' + id + 'V'); const show = () => lab.textContent = fmt(+el.value); show(); el.onpointerdown = beginEdit; el.onkeydown = beginEdit; el.oninput = () => { st[key] = +el.value; show(); if (!playing) draw(); }; el.onchange = () => { endEdit(); }; };
+  rng('ssSize', 'size', v => v.toFixed(1)); rng('ssPos', 'pos', v => v + '%'); rng('ssOw', 'outW', v => v);
+  const cols = (id, key) => { const g = $b(id); g.querySelectorAll('button').forEach(b => b.onclick = () => { commit(); st[key] = b.dataset.c; scheduleSave(); redo(); }); const ci = g.querySelector('input[type=color]'); if (ci) { ci.onfocus = beginEdit; ci.oninput = () => { st[key] = ci.value; if (!playing) draw(); }; ci.onchange = () => endEdit(); } };
+  cols('#ssCol', 'color'); cols('#ssOut', 'outline');
+  $b('#ssBox').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); st.box = b.dataset.k; scheduleSave(); redo(); });
+}
+$('projName').onchange = () => { P.name = $('projName').value.trim() || '未命名專案'; scheduleSave(); };
+
+/* =========================================================
+   鍵盤
+   ========================================================= */
+window.addEventListener('keydown', e => {
+  const typing = e.target.matches('input:not([type=range]):not([type=checkbox]),textarea,select');
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'z') { if (typing && e.target.matches('input,textarea')) return; e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && e.key.toLowerCase() === 'y') { if (typing) return; e.preventDefault(); redo(); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveNow(); toast('已儲存'); return; }
+  if (typing || mod || e.altKey || document.querySelector('dialog[open]')) return;
+  const fps = 30;
+  switch (e.key) {
+    case ' ': e.preventDefault(); playing ? pause() : play(); break;
+    case 's': case 'S': if (playing) pause(); splitAt(P.t); break;
+    case 't': case 'T': addTitle(); break;
+    case 'x': case 'X': addOverlay(); break;
+    case 'm': case 'M': addMarker(); break;
+    case 'Delete': case 'Backspace': e.preventDefault(); deleteSel(); break;
+    case 'ArrowLeft': e.preventDefault(); if (playing) pause(); setTime(P.t - (e.shiftKey ? 1 : 1 / fps), true); break;
+    case 'ArrowRight': e.preventDefault(); if (playing) pause(); setTime(P.t + (e.shiftKey ? 1 : 1 / fps), true); break;
+    case 'Home': setTime(0, true); break;
+    case 'End': setTime(total, true); break;
+    case 'Escape': select(null); break;
+  }
+});
+
+/* =========================================================
+   匯出
+   ========================================================= */
+/* 解析度選項（每種比例四個等級：720／1080／1440／2160） */
+function resList(key) {
+  const [w, h] = ratioSize(key), long = Math.max(w, h), short = Math.min(w, h);
+  const out = [[720, '720p'], [1080, '1080p Full HD'], [1440, '1440p 2K'], [2160, '4K']].map(([sh, n]) => {
+    const s = sh / short; const W = even(w * s), H = even(h * s); return [W, H, n + '（' + W + '×' + H + '）'];
+  });
+  if (key === 'orig') { const [ow, oh] = origSize(), W = even(ow), H = even(oh); if (!out.some(r => r[0] === W && r[1] === H)) out.push([W, H, '原始解析度（' + W + '×' + H + '）']); }
+  return out;
+}
+const QBASE = { std: 8, high: 16, max: 32 }; // 1080p30 H.264 Mbps
+const exRatioKey = () => $('exRatio').value === 'proj' ? P.ratio : $('exRatio').value;
+const parseTC = v => { const p = String(v).trim().split(':').map(Number); if (p.some(isNaN)) return NaN; return p.reduce((a, x) => a * 60 + x, 0); };
+function exRange() {
+  const r = $('exRange').value;
+  if (r === 'sel') {
+    if (sel && sel.kind === 'item') { const it = P.main.find(x => x.id === sel.id); if (it) return [it._s, it._s + itemDur(it)]; }
+    if (sel && sel.kind === 'ov') { const o = P.overlays.find(x => x.id === sel.id); if (o) return [clamp(o.start, 0, total), clamp(o.start + o.dur, 0, total)]; }
+    if (sel && sel.kind === 'sub') { const s2 = tlSubs().find(x => x.sid === sel.sid && x.iid === sel.iid); if (s2) return [s2.s, s2.e]; }
+    return [0, total];
+  }
+  if (r === 'custom') { const a = parseTC($('exFrom').value), b = parseTC($('exTo').value); if (a >= 0 && b > a) return [clamp(a, 0, total), clamp(b, 0, total)]; return [0, total]; }
+  return [0, total];
+}
+function exOpts() {
+  const [w, h] = $('exRes').value.split('x').map(Number), fps = +$('exFps').value, codec = $('exCodec').value;
+  let mbps;
+  if ($('exQ').value === 'custom') mbps = clamp(+$('exMbps').value || 20, 1, 200);
+  else mbps = QBASE[$('exQ').value] * Math.pow((w * h) / (1920 * 1080), 0.85) * (fps > 30 ? 1.5 : 1) * (codec === 'avc' ? 1 : 0.6);
+  return { width: w, height: h, fps, codec, bitrate: Math.round(mbps * 1e6), audioBitrate: +$('exAudio').value, burnSubs: $('exBurn').checked, audioOnly: $('exKind').value === 'audio' };
+}
+function fillResList(keepTier) {
+  const key = exRatioKey(), list = resList(key), old = $('exRes').selectedIndex;
+  const [pw, ph] = ratioSize(key);
+  $('exRes').innerHTML = list.map(([w, h, n]) => `<option value="${w}x${h}">${n}</option>`).join('');
+  let idx = list.findIndex(([w, h]) => Math.min(w, h) === Math.min(pw, ph)); if (idx < 0) idx = 1;
+  const sv = store.get('exRes_' + key, '');
+  if (keepTier != null) idx = Math.min(keepTier, list.length - 1);
+  else if (sv && list.some(([w, h]) => w + 'x' + h === sv)) idx = list.findIndex(([w, h]) => w + 'x' + h === sv);
+  $('exRes').selectedIndex = idx >= 0 ? idx : Math.min(old, list.length - 1);
+  const [ew, eh] = ratioSize(key), [jw, jh] = dims();
+  $('exFillWrap').hidden = Math.abs(ew / eh - jw / jh) < 0.01;
+}
+let codecCheckId = 0;
+async function updateExInfo() {
+  const audio = $('exKind').value === 'audio';
+  $('exVideoBox').hidden = audio; $('exRangeBox').hidden = $('exRange').value !== 'custom';
+  $('exMbpsWrap').hidden = $('exQ').value !== 'custom';
+  const o = exOpts(), [a, b] = exRange(), len = b - a;
+  const id = ++codecCheckId;
+  const wav = audio && !(await aacSupported(o.audioBitrate));
+  if (id !== codecCheckId) return;
+  const size = ((audio ? 0 : o.bitrate) + (wav ? 1536000 : o.audioBitrate)) * len / 8;
+  $('exInfo').textContent = '匯出長度 ' + fmtDur(len) + (a > 0 || b < total ? '（' + fmtTC(a, false) + ' → ' + fmtTC(b, false) + '）' : '') + (audio ? '' : ' · 影像約 ' + (o.bitrate / 1e6).toFixed(1) + ' Mbps') + ' · 預估檔案大小約 ' + fmtSize(size);
+  $('exGo').disabled = len < 0.1;
+  if (audio) { if (!(await aacSupported(o.audioBitrate)) && id === codecCheckId) $('exInfo').textContent += '。這個瀏覽器不支援 AAC，會改存成 WAV（檔案比較大）。'; return; }
+  for (const opt of $('exCodec').options) {
+    const ok = await codecSupported(opt.value, o.width, o.height, o.bitrate); if (id !== codecCheckId) return;
+    opt.disabled = !ok; opt.textContent = opt.textContent.replace(/（這台電腦不支援）$/, '') + (ok ? '' : '（這台電腦不支援）');
+  }
+  if ($('exCodec').selectedOptions[0].disabled) { const ok = [...$('exCodec').options].find(x => !x.disabled); if (ok) { $('exCodec').value = ok.value; updateExInfo(); return; } else $('exInfo').textContent += '。這台電腦的瀏覽器無法用這個解析度輸出，請選低一點的解析度。'; }
+  $('exGo').disabled = len < 0.1 || ![...$('exCodec').options].some(x => !x.disabled);
+  if (!(await aacSupported(o.audioBitrate)) && id === codecCheckId) $('exInfo').textContent += '。這個瀏覽器不支援 AAC 聲音，會改用 Opus（電腦、Android、YouTube 都能播，但部分 Apple 裝置不行）。';
+}
+const PRESETS = {
+  yt1080: { kind: 'video', ratio: 'proj', tier: 1, fps: '30', q: 'high', codec: 'avc', audio: '192000' },
+  yt4k: { kind: 'video', ratio: 'proj', tier: 3, fps: '30', q: 'high', codec: 'avc', audio: '192000' },
+  reels: { kind: 'video', ratio: '9:16', tier: 1, fps: '30', q: 'high', codec: 'avc', audio: '192000', fill: 'blur' },
+  igpost: { kind: 'video', ratio: '4:5', tier: 1, fps: '30', q: 'high', codec: 'avc', audio: '192000', fill: 'blur' },
+  small: { kind: 'video', ratio: 'proj', tier: 0, fps: '30', q: 'std', codec: 'avc', audio: '128000' },
+  audio: { kind: 'audio', audio: '192000' },
+};
+$('exPre').querySelectorAll('button').forEach(b => b.onclick = () => {
+  const p = PRESETS[b.dataset.p]; $('exPre').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  $('exKind').value = p.kind; $('exAudio').value = p.audio;
+  if (p.kind === 'video') {
+    $('exRatio').value = p.ratio === 'proj' || p.ratio === P.ratio ? 'proj' : p.ratio;
+    if (p.fill) $('exFill').value = p.fill;
+    fillResList(p.tier); $('exFps').value = p.fps; $('exQ').value = p.q; $('exCodec').value = p.codec;
+  }
+  updateExInfo();
+});
+$('exportBtn').onclick = () => {
+  if (playing) pause();
+  if (!P.main.length) return toast('時間軸是空的，先加入影片');
+  const miss = [...P.main.filter(i => i.type === 'clip' || i.type === 'image'), ...P.music].filter(i => !files.has(i.assetId));
+  if (miss.length) { toast('有影片需要重新連結，才能匯出'); switchTab('media'); return; }
+  $('exRatio').innerHTML = `<option value="proj">跟專案一樣（${ratioLabel(P.ratio)}）</option>` + ['orig', ...Object.keys(RATIOS)].filter(k => k !== P.ratio).map(k => `<option value="${k}">${ratioLabel(k)}</option>`).join('');
+  for (const id of ['exFps', 'exQ', 'exMbps', 'exCodec', 'exAudio', 'exFill']) { const v = store.get(id, null); if (v != null) $(id).value = v; }
+  $('exKind').value = 'video';
+  const hasSel = sel && ['item', 'ov', 'sub'].includes(sel.kind);
+  $('exRange').querySelector('option[value=sel]').disabled = !hasSel; $('exRange').value = 'all';
+  $('exFrom').value = fmtTC(0, false); $('exTo').value = fmtTC(total, false);
+  fillResList();
+  $('exPre').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+  $('exBurn').checked = tlSubs().length > 0 && store.get('exBurn', '1') === '1';
+  $('exProgress').hidden = true; $('exGo').hidden = false; $('exCancel').textContent = '取消';
+  $('exportForm').querySelectorAll('select,input,button.chip').forEach(el => el.disabled = false);
+  $('exBurn').disabled = !tlSubs().length; $('exSrt').disabled = !tlSubs().length;
+  $('exRange').querySelector('option[value=sel]').disabled = !hasSel;
+  $('exportDlg').showModal(); updateExInfo();
+};
+$('exRatio').addEventListener('change', () => { fillResList(); updateExInfo(); });
+['exRes', 'exFps', 'exQ', 'exMbps', 'exCodec', 'exAudio', 'exFill', 'exKind', 'exRange', 'exFrom', 'exTo'].forEach(id => $(id).addEventListener('change', () => {
+  if (['exFps', 'exQ', 'exMbps', 'exCodec', 'exAudio', 'exFill'].includes(id)) store.set(id, $(id).value);
+  if (id === 'exRes') store.set('exRes_' + exRatioKey(), $(id).value);
+  if (id === 'exRange' && $('exRange').value === 'sel') { const [a, b] = exRange(); $('exFrom').value = fmtTC(a, false); $('exTo').value = fmtTC(b, false); }
+  updateExInfo();
+}));
+$('exBurn').onchange = () => store.set('exBurn', $('exBurn').checked ? '1' : '0');
+
+/* 把時間軸的 [a, b) 範圍整理成要匯出的資料 */
+function buildExport(a, b, fill) {
+  const items = [];
+  for (const it of P.main) {
+    const s0 = it._s, e0 = s0 + itemDur(it); if (e0 <= a + 1e-6 || s0 >= b - 1e-6) continue;
+    const ns = Math.max(s0, a), ne = Math.min(e0, b), c = JSON.parse(JSON.stringify(it));
+    c.start = ns - a; c.dur = ne - ns;
+    if (it.type === 'clip') { c.in = it.in + (ns - s0) * sp(it); c.out = it.in + (ne - s0) * sp(it); }
+    else { c.tlOff = ns - s0; c.kbDur = itemDur(it); }
+    if (ns > s0 + 1e-6) { c.trans = null; c.fadeIn = 0; }
+    if (ne < e0 - 1e-6) c.fadeOut = 0;
+    if (!items.length && a > 0) c.trans = null;
+    if (fill && (c.type === 'clip' || c.type === 'image')) c.tf = { ...(c.tf || {}), fit: fill };
+    items.push(c);
+  }
+  const music = P.music.filter(m => files.has(m.assetId) && musicEnd(m) > a && m.start < b).map(m => ({ ...m, start: m.start - a, dur: Math.min(musicEnd(m), b) - m.start }));
+  const overlays = P.overlays.filter(o => o.start < b && o.start + o.dur > a).map(o => ({ ...o, start: o.start - a }));
+  const subs = tlSubs().filter(x => x.e > a && x.s < b).map(x => ({ s: Math.max(0, x.s - a), e: Math.min(b, x.e) - a, text: x.text }));
+  const dc = duckCurve(), i0 = Math.floor(a * dc.rate), duck = { rate: dc.rate, data: dc.data.subarray(Math.min(i0, dc.data.length - 1)) };
+  const logo = getLogoImg();
+  return { items, music, overlays, subs, duck, endFade: b >= total - 0.01 ? (P.endFade || 0) : 0, logo: logo && P.logo ? { ...P.logo, img: logo } : null, assets: new Map(P.assets.map(x => [x.id, { id: x.id, file: files.get(x.id) }])) };
+}
+function srtFor(subs, len) { return F.toSRT(subs.map(x => ({ start: x.s, end: x.e, text: x.text })), 'auto', len); }
+
+let exCtrl = null;
+$('exCancel').onclick = () => { if (exCtrl) exCtrl.abort(); else $('exportDlg').close(); };
+$('exportDlg').addEventListener('cancel', e => { if (exCtrl) e.preventDefault(); });
+$('exGo').onclick = async () => {
+  const o = exOpts(), [a, b] = exRange(), part = a > 0.01 || b < total - 0.01;
+  o.subStyle = P.subStyle;
+  const base = safeName(P.name) + (part ? '_' + fmtTC(a, false).replace(/:/g, '-') + '_' + fmtTC(b, false).replace(/:/g, '-') : '');
+  const aac = o.audioOnly ? await aacSupported(o.audioBitrate) : true;
+  const ext = o.audioOnly ? (aac ? 'm4a' : 'wav') : 'mp4';
+  o.fileName = base + '.' + ext;
+  // 先問存到哪裡（要在按鈕點擊當下問）
+  let pre = null;
+  if (window.showSaveFilePicker) {
+    try {
+      const types = { mp4: [{ description: 'MP4 影片', accept: { 'video/mp4': ['.mp4'] } }], m4a: [{ description: 'M4A 聲音', accept: { 'audio/mp4': ['.m4a'] } }], wav: [{ description: 'WAV 聲音', accept: { 'audio/wav': ['.wav'] } }] }[ext];
+      const h = await showSaveFilePicker({ suggestedName: o.fileName, types });
+      pre = { writable: await h.createWritable() };
+    } catch (e) { if (e.name === 'AbortError') return; console.warn('無法直接存檔，改用下載', e); }
+  }
+  if (!pre && ((o.audioOnly ? 0 : o.bitrate) + o.audioBitrate) * (b - a) / 8 > 1.8e9) {
+    if (!await ask('這個環境沒辦法直接存進資料夾，要先把整個檔案放在記憶體再下載。預估檔案很大，可能會失敗。\n建議：在 moloch7.github.io 的正式網址用電腦版 Chrome／Edge 匯出。\n\n還是要試試看嗎？')) return;
+  }
+  exCtrl = new AbortController();
+  $('exportForm').querySelectorAll('select,input,button.chip').forEach(el => el.disabled = true);
+  $('exGo').hidden = true; $('exProgress').hidden = false; $('exCancel').textContent = '取消匯出';
+  let lock = null; try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  const [ew, eh] = ratioSize(exRatioKey()), [jw, jh] = dims();
+  const fill = Math.abs(ew / eh - jw / jh) < 0.01 ? null : $('exFill').value;
+  const proj = buildExport(a, b, fill);
+  try {
+    if (!o.audioOnly) {
+      $('exStatus').textContent = '準備字型…';
+      const fl = [[fontCss(P.subStyle.font || 'Noto Sans TC', P.subStyle.bold !== false, 40), proj.subs.map(x => x.text).join('').slice(0, 20000)]];
+      for (const ov of proj.overlays) fl.push([fontCss(ov.font || 'Noto Sans TC', ov.bold !== false, 40), ov.text]);
+      for (const it of proj.items) if (it.type === 'title') fl.push([fontCss(it.font, it.bold !== false, 40), it.text]);
+      await ensureFonts(fl);
+    }
+    const res = await exportVideo(proj, o, (p, el, eta, msg) => {
+      $('exBar').style.width = (p * 100).toFixed(1) + '%';
+      $('exStatus').textContent = msg || ('匯出中 ' + (p * 100).toFixed(1) + '% · 已花 ' + fmtDur(el) + (eta != null ? ' · 大約還要 ' + fmtDur(eta) : '') + '。請保持這個分頁開著。');
+    }, exCtrl.signal, pre);
+    if (res.blob) { $('exStatus').textContent = '做好了，正在存檔…'; if (!(await download(o.fileName, res.blob))) throw new Error('沒有存檔（你取消了下載）'); }
+    if (!o.audioOnly && $('exSrt').checked && proj.subs.length) download(base + '.srt', new Blob([srtFor(proj.subs, b - a)], { type: 'text/plain;charset=utf-8' }));
+    $('exStatus').textContent = res.saved === 'disk' ? '完成！已存到你選的資料夾。' : '完成！已下載。';
+    toast('匯出完成');
+  } catch (e) {
+    console.error(e);
+    $('exStatus').textContent = e.name === 'AbortError' ? '已取消匯出。' + (pre ? '（資料夾裡可能留下沒做完的檔案，可以刪掉）' : '') : '匯出失敗：' + (e.message || e);
+  } finally {
+    exCtrl = null; try { lock && lock.release(); } catch (e) {}
+    $('exCancel').textContent = '關閉';
+    $('exportForm').querySelectorAll('select,input,button.chip').forEach(el => el.disabled = false);
+  }
+};
+
+/* =========================================================
+   多個專案、匯出／匯入專案檔
+   ========================================================= */
+const sessionFiles = new Map();
+const serialize = () => JSON.parse(JSON.stringify(P, (k, v) => k.startsWith('_') ? undefined : v));
+function teardown() {
+  if (playing) pause();
+  asrQueue.length = 0; if (asrCtrl) asrCtrl.abort(); envQueue.length = 0;
+  for (const v of vids.values()) { v.pause(); URL.revokeObjectURL(v.src); } vids.clear();
+  for (const e of mvids.values()) { e.pause(); URL.revokeObjectURL(e.src); } mvids.clear();
+  bitmaps.clear(); stills.clear(); pvSinks.clear();
+  const carry = sessionFiles; // 這次打開網頁期間用過的檔案都記著，切換專案不用重新選
+  for (const a of P.assets) { const f = files.get(a.id); if (f) carry.set(a.name + '|' + a.size, [f, handles.get(a.id)]); }
+  files.clear(); handles.clear(); undoStack.length = redoStack.length = 0; sel = null;
+  return carry;
+}
+async function openProject(data, carry) {
+  P = Object.assign(newProject(), data); if (!P.id) P.id = uid();
+  P.music = P.music || []; P.overlays = P.overlays || []; P.markers = P.markers || [];
+  for (const a of P.assets) {
+    a.raw = a.raw || { segs: [], until: 0, done: false };
+    const c = carry && carry.get(a.name + '|' + a.size);
+    if (c) { files.set(a.id, c[0]); if (c[1]) { handles.set(a.id, c[1]); DB.put('h:' + a.id, c[1]); } continue; }
+    const h = await DB.get('h:' + a.id); if (h) handles.set(a.id, h);
+  }
+  // 已授權過的捷徑可以直接打開，不用再問
+  for (const [id, h] of handles) { if (files.has(id)) continue; try { if ((await h.queryPermission({ mode: 'read' })) === 'granted') files.set(id, await h.getFile()); } catch (e) {} }
+  $('projName').value = P.name;
+  bindSubStyle(); applyRatio(); total = layout(); autoZoom();
+  ensureEnvAll(); refreshRelink(); changed();
+  if (missingAssets().length) toast('請在左邊「素材」按「允許讀取」或「選擇影片檔」重新連結影片', 4000);
+}
+async function switchProject(id) {
+  if (id === P.id) { $('projDlg').close(); return; }
+  await saveNow();
+  const data = await DB.get('proj:' + id); if (!data) return toast('找不到這個專案');
+  const carry = teardown(); await openProject(data, carry); await saveNow();
+  $('projDlg').close(); toast('已開啟「' + P.name + '」');
+}
+async function createProject() {
+  await saveNow(); const carry = teardown(); await openProject(newProject(), carry); await saveNow();
+  $('projDlg').close(); toast('已開新專案，先從「素材」加入影片'); switchTab('media');
+}
+async function duplicateProject(id) {
+  const data = id === P.id ? serialize() : await DB.get('proj:' + id); if (!data) return;
+  data.id = uid(); data.name = (data.name || '專案') + '（複製）';
+  await DB.put('proj:' + data.id, data);
+  const list = (await DB.get('projList')) || [], src = list.find(x => x.id === id) || {};
+  list.unshift({ ...src, id: data.id, name: data.name, updated: Date.now() }); await DB.put('projList', list);
+  renderProjects(); toast('已複製');
+}
+async function deleteProject(id) {
+  const list = (await DB.get('projList')) || [], e = list.find(x => x.id === id);
+  if (!await ask('刪除專案「' + ((e && e.name) || '') + '」？\n時間軸、字幕都會刪掉，沒辦法復原。（原始影片檔不會被刪）', '刪除')) return;
+  const data = id === P.id ? serialize() : await DB.get('proj:' + id);
+  if (data) for (const a of data.assets || []) DB.del('h:' + a.id);
+  await DB.del('proj:' + id);
+  const rest = list.filter(x => x.id !== id); await DB.put('projList', rest);
+  if (id === P.id) {
+    const carry = teardown();
+    const next = rest[0] && await DB.get('proj:' + rest[0].id);
+    await openProject(next || newProject(), carry); await saveNow();
+  }
+  renderProjects(); toast('已刪除');
+}
+async function exportProjectFile(id) {
+  const data = !id || id === P.id ? serialize() : await DB.get('proj:' + id); if (!data) return;
+  const blob = new Blob([JSON.stringify({ app: '剪接高手', version: 1, exported: new Date().toISOString(), project: data })], { type: 'application/json' });
+  if (await download(safeName(data.name) + '.剪接高手.json', blob)) toast('專案檔已下載（影片本身不包含在裡面）');
+}
+async function importProjectFile(file) {
+  let obj; try { obj = JSON.parse(await file.text()); } catch (e) { return toast('這不是剪接高手的專案檔'); }
+  const data = obj && obj.app === '剪接高手' && obj.project;
+  if (!data || !Array.isArray(data.main)) return toast('這不是剪接高手的專案檔');
+  data.id = uid();
+  const list = (await DB.get('projList')) || [];
+  if (list.some(x => x.name === data.name)) data.name += '（匯入）';
+  await saveNow(); const carry = teardown(); await openProject(data, carry); await saveNow();
+  $('projDlg').close(); switchTab('media');
+  toast(missingAssets().length ? '已匯入。請在「素材」按「選擇影片檔」，重新選一次這些影片' : '已匯入', 5000);
+}
+const fmtWhen = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+async function renderProjects() {
+  const list = (await DB.get('projList')) || [], ul = $('pjList'); ul.textContent = '';
+  for (const e of list) {
+    const li = document.createElement('li'); li.className = 'pj' + (e.id === P.id ? ' cur' : '');
+    li.innerHTML = `<div class="thumb" style="background-image:url('${e.poster || ''}')"></div>
+      <div><div class="nm">${esc(e.name || '未命名專案')}${e.id === P.id ? '<span class="badge">目前</span>' : ''}</div>
+      <div class="meta">${e.dur ? fmtDur(e.dur) + ' · ' : ''}${e.clips || 0} 段 · 最後修改 ${e.updated ? fmtWhen(e.updated) : ''}</div></div>
+      <div class="acts"><button class="btn sm primary" data-a="open">${e.id === P.id ? '繼續剪' : '開啟'}</button><button class="btn sm" data-a="dup">複製</button><button class="btn sm" data-a="exp">匯出</button><button class="btn sm danger" data-a="del">刪除</button></div>`;
+    li.querySelectorAll('button').forEach(b => b.onclick = () => ({ open: switchProject, dup: duplicateProject, exp: exportProjectFile, del: deleteProject })[b.dataset.a](e.id));
+    ul.append(li);
+  }
+  if (!list.length) ul.innerHTML = '<li class="hint">還沒有專案</li>';
+}
+async function openProjects() { if (playing) pause(); await saveNow(); await renderProjects(); $('projDlg').showModal(); }
+$('projBtn').onclick = openProjects;
+$('pjNew').onclick = createProject;
+$('pjImport').onclick = () => $('pjFile').click();
+$('pjFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importProjectFile(f); };
+$('pjClose').onclick = () => $('projDlg').close();
+
+/* =========================================================
+   開始：載入上次的專案
+   ========================================================= */
+window.addEventListener('beforeunload', e => { if (asrRunning || exCtrl) { e.preventDefault(); e.returnValue = ''; } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+(async () => {
+  const cid = await DB.get('currentProj');
+  let data = cid ? await DB.get('proj:' + cid) : null;
+  if (!data) { const legacy = await DB.get('project'); if (legacy && legacy.v === 1) { data = legacy; data.id = data.id || uid(); } }
+  if (!data) { const list = (await DB.get('projList')) || []; if (list[0]) data = await DB.get('proj:' + list[0].id); }
+  px = zoomToPx(500); $('zoom').value = 500;
+  await openProject(data || newProject(), null);
+  if (data) { await saveNow(); DB.del('project'); $('saveState').textContent = '已載入上次的專案'; }
+})();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

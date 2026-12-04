@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>剪接高手</title>
+<meta name="theme-color" content="#16130f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=Noto+Serif+TC:wght@500;900&family=LXGW+WenKai+TC:wght@400;700&family=Huninn&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="icon-192.png" alt="" width="26" height="26"><span>剪接高手</span></div>
+  <button class="btn" id="projBtn" title="開啟、新增、備份專案">我的專案</button>
+  <input id="projName" class="projname" aria-label="專案名稱" spellcheck="false">
+  <span id="saveState" class="savestate"></span>
+  <div class="topbtns">
+    <button class="ibtn" id="undoBtn" title="復原（Ctrl+Z）" aria-label="復原">↶</button>
+    <button class="ibtn" id="redoBtn" title="重做（Ctrl+Shift+Z）" aria-label="重做">↷</button>
+    <button class="btn" id="addOvBtn" title="在影片上加一段文字（X）">＋ 疊字</button>
+    <button class="btn" id="addTitleBtn" title="在播放頭位置插入文字頁（T）">＋ 文字頁</button>
+    <button class="btn" id="chapBtn" title="產生 YouTube 章節時間碼">章節</button>
+    <button class="btn" id="coverBtn" title="用目前畫面做封面">封面</button>
+    <button class="btn primary" id="exportBtn">匯出</button>
+  </div>
+</header>
+
+<div class="work">
+  <aside class="panel left">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="media" aria-selected="true">素材</button>
+      <button role="tab" data-tab="subs" aria-selected="false">字幕</button>
+      <button role="tab" data-tab="settings" aria-selected="false">設定</button>
+      <button role="tab" data-tab="props" class="mobile-only" aria-selected="false">屬性</button>
+    </div>
+
+    <section class="tabpane" data-pane="media">
+      <div id="drop" class="drop" tabindex="0" role="button">
+        <strong>＋ 加入影片</strong>
+        <span>拖曳到這裡，或點一下選檔<br>影片、音樂、照片都可以（數 GB、數小時也沒問題）</span>
+      </div>
+      <input type="file" id="fileInput" multiple accept="video/*,audio/*,image/*,.mov,.mkv,.m4a,.mts" hidden>
+      <div id="relink" class="notice" hidden></div>
+      <ul id="assetList" class="assets"></ul>
+    </section>
+
+    <section class="tabpane" data-pane="subs" hidden>
+      <div class="row">
+        <input id="subSearch" type="search" placeholder="搜尋字幕…" aria-label="搜尋字幕">
+      </div>
+      <div class="row wrap">
+        <button class="btn sm" id="subAdd" title="在播放頭位置新增一句字幕">＋ 新增字幕</button>
+        <button class="btn sm" id="subSrt">下載 SRT</button>
+        <label class="chk"><input type="checkbox" id="subFollow" checked> 跟著播放</label>
+      </div>
+      <label class="chk"><input type="checkbox" id="textEdit"> 用文字剪影片（勾選句子，影片一起刪）</label>
+      <div id="textEditBar" class="notice" hidden>
+        <span id="teCount">勾選要刪掉的句子</span>
+        <div class="row wrap" style="margin-top:6px"><button class="btn sm primary" id="teCut" disabled>刪掉勾選的句子</button><button class="btn sm" id="teClear">取消勾選</button></div>
+      </div>
+      <p class="hint" id="subCount"></p>
+      <ol id="subList" class="sublist"></ol>
+    </section>
+
+    <section class="tabpane" data-pane="settings" hidden>
+      <h3>自動字幕的辨識方式</h3>
+      <div class="seg" role="group" aria-label="辨識方式">
+        <button id="engLocal" aria-pressed="true">本機（免費）</button>
+        <button id="engApi" aria-pressed="false">雲端（較快）</button>
+      </div>
+      <div id="localBox">
+        <label for="model">模型</label>
+        <select id="model">
+          <option value="onnx-community/whisper-large-v3-turbo">最佳：large-v3-turbo（需較新顯卡）</option>
+          <option value="onnx-community/whisper-small">標準：small</option>
+          <option value="onnx-community/whisper-base">快速：base（較不準）</option>
+        </select>
+        <p class="hint" id="devInfo">偵測顯示卡中…</p>
+        <p class="hint">第一次使用會下載模型（約 0.2～1 GB），之後瀏覽器會記住。</p>
+      </div>
+      <div id="apiBox" hidden>
+        <label for="svc">服務</label>
+        <select id="svc">
+          <option value="groq">Groq（快又便宜）</option>
+          <option value="openai">OpenAI</option>
+          <option value="custom">自訂（OpenAI 相容）</option>
+        </select>
+        <label for="apiUrl">網址</label>
+        <input id="apiUrl" spellcheck="false">
+        <label for="apiModel">模型名稱</label>
+        <input id="apiModel" spellcheck="false">
+        <label for="apiKey">API 金鑰</label>
+        <input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="只存在這台電腦的瀏覽器裡">
+        <p class="hint">影片不會上傳，只有抽出來的聲音會送到這個服務。</p>
+      </div>
+
+      <h3>字幕規則</h3>
+      <label for="maxLen">每行最多幾個字</label>
+      <input type="number" id="maxLen" min="6" max="40" value="15">
+      <label for="fillers">要刪掉的口頭語</label>
+      <input id="fillers" value="好 對">
+      <label for="rules">自訂規則（每行一條）</label>
+      <textarea id="rules" rows="5" spellcheck="false">勾=鉤
+里山=裡山</textarea>
+      <details>
+        <summary>規則寫法</summary>
+        <table class="rulehelp">
+          <tr><td><code>錯字=正字</code></td><td>取代，例：<code>勾=鉤</code></td></tr>
+          <tr><td><code>刪除：詞</code></td><td>全部刪掉這個詞</td></tr>
+          <tr><td><code>句首刪除：詞</code></td><td>只刪句首或逗點後的</td></tr>
+          <tr><td><code>/規則/=取代</code></td><td>正規表示式（進階）</td></tr>
+        </table>
+      </details>
+      <p class="hint" id="ruleErr"></p>
+      <button class="btn sm" id="reflow">套用規則重新排版字幕</button>
+      <p class="hint">會把自動產生的字幕依新規則重排，你手動改過的字會被覆蓋。</p>
+
+      <h3>字幕外觀</h3>
+      <div id="subStyleBox"></div>
+
+      <h3>關於</h3>
+      <p class="hint">影片都在你的電腦上處理，不會上傳。字型使用 Google Fonts 的免費開源字型；影片處理使用開源的 Mediabunny（MPL-2.0）。</p>
+    </section>
+
+    <section class="tabpane" data-pane="props" hidden></section>
+  </aside>
+
+  <section class="stage">
+    <div class="viewer" id="viewer">
+      <canvas id="screen" width="1920" height="1080"></canvas>
+      <div class="empty-hint" id="emptyHint">
+        <strong>從「素材」加入影片開始剪接</strong>
+        <span>空白鍵播放 · S 切割 · Delete 刪除 · Ctrl+Z 復原</span>
+      </div>
+    </div>
+  </section>
+
+  <aside class="panel right" id="inspector"></aside>
+</div>
+
+<div class="transport">
+  <button class="ibtn" id="toStart" title="回到開頭（Home）" aria-label="回到開頭">⏮</button>
+  <button class="ibtn play" id="playBtn" title="播放／暫停（空白鍵）" aria-label="播放">▶</button>
+  <span class="tc"><span id="tcNow">0:00:00.00</span> / <span id="tcTotal">0:00:00.00</span></span>
+  <span class="sep"></span>
+  <button class="btn sm" id="splitBtn" title="在播放頭切割（S）">✂ 切割</button>
+  <button class="btn sm" id="delBtn" title="刪除選取的片段（Delete）">刪除</button>
+  <button class="btn sm" id="silBtn" title="自動找出沒說話的地方剪掉">剪停頓</button>
+  <button class="btn sm" id="markBtn" title="在播放頭加章節標記（M）">⚑ 章節標記</button>
+  <span class="grow"></span>
+  <button class="btn sm" id="fitBtn" title="整條時間軸縮到看得到全部">全部</button>
+  <label class="zoom">縮放<input type="range" id="zoom" min="0" max="1000" value="500" aria-label="時間軸縮放"></label>
+</div>
+
+<div class="timeline" id="timeline">
+  <div class="tl-heads">
+    <div class="tl-head ruler-h"></div>
+    <div class="tl-head ov-h">文字</div>
+    <div class="tl-head">影片</div>
+    <div class="tl-head music-h">音樂</div>
+    <div class="tl-head subs-h">字幕</div>
+  </div>
+  <div class="tl-scroll" id="tlScroll">
+    <div class="tl-inner" id="tlInner">
+      <div class="ruler" id="ruler"></div>
+      <div class="track ovt" id="trackOv"></div>
+      <div class="track main" id="trackMain"></div>
+      <div class="track music" id="trackMusic"></div>
+      <div class="track subs" id="trackSubs"></div>
+      <div class="playhead" id="playhead"><i></i></div>
+    </div>
+  </div>
+</div>
+
+<dialog id="exportDlg" class="dlg">
+  <form method="dialog" id="exportForm">
+    <h2>匯出</h2>
+    <label>快速選擇</label>
+    <div class="chips" id="exPre">
+      <button type="button" class="chip" data-p="yt1080">YouTube 1080p</button>
+      <button type="button" class="chip" data-p="yt4k">YouTube 4K</button>
+      <button type="button" class="chip" data-p="reels">IG 限動／Reels／Shorts</button>
+      <button type="button" class="chip" data-p="igpost">IG 貼文 4:5</button>
+      <button type="button" class="chip" data-p="small">小檔案（傳 LINE）</button>
+      <button type="button" class="chip" data-p="audio">只要聲音</button>
+    </div>
+    <div class="grid2">
+      <label>內容<select id="exKind"><option value="video">影片（MP4）</option><option value="audio">只有聲音（M4A）</option></select></label>
+      <label>範圍<select id="exRange"><option value="all">整支影片</option><option value="sel">選取的片段</option><option value="custom">自訂起訖時間</option></select></label>
+    </div>
+    <div class="grid2" id="exRangeBox" hidden>
+      <label>從（時:分:秒）<input id="exFrom" placeholder="0:00:00"></label>
+      <label>到（時:分:秒）<input id="exTo" placeholder="0:01:00"></label>
+    </div>
+    <div id="exVideoBox">
+      <div class="grid2">
+        <label>畫面比例<select id="exRatio"></select></label>
+        <label id="exFillWrap">比例不同時<select id="exFill"><option value="blur">模糊背景填滿</option><option value="cover">裁切填滿</option><option value="contain">留黑邊</option></select></label>
+        <label>解析度<select id="exRes"></select></label>
+        <label>每秒格數<select id="exFps">
+          <option value="24">24（電影感）</option><option value="25">25</option><option value="30" selected>30（一般）</option><option value="50">50</option><option value="60">60（動作流暢）</option>
+        </select></label>
+        <label>畫質<select id="exQ">
+          <option value="std">標準（檔案較小）</option><option value="high" selected>高畫質</option><option value="max">極高畫質（檔案大）</option><option value="custom">自訂碼率</option>
+        </select></label>
+        <label id="exMbpsWrap" hidden>影像碼率（Mbps）<input type="number" id="exMbps" min="1" max="200" step="1" value="20"></label>
+        <label>影像編碼<select id="exCodec">
+          <option value="avc">H.264（哪裡都能播，建議）</option><option value="hevc">H.265 / HEVC（同畫質檔案更小）</option><option value="av1">AV1（最新、最省空間）</option>
+        </select></label>
+      </div>
+      <label class="chk"><input type="checkbox" id="exBurn" checked> 把字幕燒進畫面</label>
+      <label class="chk"><input type="checkbox" id="exSrt"> 另外下載 SRT 字幕檔（上傳 YouTube 用）</label>
+    </div>
+    <div class="grid2">
+      <label>聲音品質<select id="exAudio"><option value="128000">128 kbps</option><option value="192000" selected>192 kbps</option><option value="320000">320 kbps（最高）</option></select></label>
+    </div>
+    <p class="hint" id="exInfo"></p>
+    <div id="exProgress" hidden>
+      <div class="bar"><i id="exBar"></i></div>
+      <p class="hint" id="exStatus"></p>
+    </div>
+    <div class="row end">
+      <button type="button" class="btn" id="exCancel">取消</button>
+      <button type="button" class="btn primary" id="exGo">開始匯出</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="projDlg" class="dlg" style="width:min(640px,94vw)">
+  <h2>我的專案</h2>
+  <div class="row wrap"><button type="button" class="btn primary" id="pjNew">＋ 新專案</button><button type="button" class="btn" id="pjImport">匯入專案檔</button><input type="file" id="pjFile" accept=".json,application/json" hidden></div>
+  <ul id="pjList" class="pjlist"></ul>
+  <p class="hint">專案自動存在這台電腦的瀏覽器裡。要備份或帶到另一台電腦：按「匯出」存成專案檔，到另一台電腦按「匯入專案檔」，再到「素材」重新選一次影片檔就好（影片本身很大，不會包在專案檔裡）。</p>
+  <div class="row end"><button type="button" class="btn" id="pjClose">關閉</button></div>
+</dialog>
+
+<dialog id="chapDlg" class="dlg">
+  <h2>YouTube 章節時間碼</h2>
+  <p class="hint">用「文字頁」的標題和「章節標記」自動產生。複製後貼到 YouTube 影片的說明欄，YouTube 就會自動分章節。</p>
+  <ol id="chapList" class="chaplist"></ol>
+  <label>貼到 YouTube 說明欄的文字</label>
+  <textarea id="chapText" rows="7" spellcheck="false"></textarea>
+  <p class="hint" id="chapWarn"></p>
+  <div class="row end"><button type="button" class="btn" id="chapClose">關閉</button><button type="button" class="btn primary" id="chapCopy">複製</button></div>
+</dialog>
+
+<dialog id="coverDlg" class="dlg" style="width:min(640px,94vw)">
+  <h2>擷取封面</h2>
+  <p class="hint">用播放頭目前的畫面做封面（YouTube 縮圖、IG 封面）。先在時間軸上找到想要的畫面再按。</p>
+  <canvas id="coverPrev" style="width:100%;border-radius:10px;background:#000;display:block"></canvas>
+  <label>封面大字（可以留空，可以換行）</label>
+  <textarea id="coverText" rows="2" placeholder="例如：三分鐘學會編織杯墊"></textarea>
+  <div class="grid2">
+    <label>大字位置<select id="coverPos"><option value="0.2">上方</option><option value="0.5">中間</option><option value="0.8" selected>下方</option></select></label>
+    <label>大字顏色<select id="coverColor"><option value="#ffffff">白</option><option value="#ffe14d">黃</option><option value="#f0a64a">橘</option><option value="#1b1b1b">黑</option></select></label>
+    <label>大小<select id="coverSize"><option value="1920">長邊 1920（建議）</option><option value="1280">長邊 1280（YouTube 縮圖）</option><option value="3840">長邊 3840（最清楚）</option></select></label>
+    <label>格式<select id="coverFmt"><option value="jpg">JPG（檔案小）</option><option value="png">PNG（最清晰）</option></select></label>
+  </div>
+  <label class="chk"><input type="checkbox" id="coverSubs"> 包含字幕</label>
+  <label class="chk"><input type="checkbox" id="coverOv" checked> 包含疊字和 Logo</label>
+  <div class="row end"><button type="button" class="btn" id="coverClose">關閉</button><button type="button" class="btn primary" id="coverSave">下載封面</button></div>
+</dialog>
+
+<dialog id="silDlg" class="dlg">
+  <h2>自動剪掉停頓</h2>
+  <p class="hint" id="silScope"></p>
+  <label>要剪多少 <b id="silSensV" style="float:right;color:var(--ink)"></b></label>
+  <input type="range" id="silSens" min="0" max="1" step="0.05" value="0.5">
+  <div class="row" style="justify-content:space-between;font-size:12px;color:var(--mute);margin:0"><span>少剪一點（保留小聲的話）</span><span>多剪一點</span></div>
+  <label>安靜多久才算停頓 <b id="silGapV" style="float:right;color:var(--ink)"></b></label>
+  <input type="range" id="silGap" min="0.3" max="3" step="0.1" value="0.7">
+  <label>每段前後保留 <b id="silPadV" style="float:right;color:var(--ink)"></b></label>
+  <input type="range" id="silPad" min="0.05" max="0.6" step="0.05" value="0.15">
+  <p id="silInfo" style="font-size:15px;margin:14px 0 4px"></p>
+  <p class="hint">剪完不滿意可以按「復原」。</p>
+  <div class="row end"><button type="button" class="btn" id="silNo">取消</button><button type="button" class="btn primary" id="silGo">剪掉停頓</button></div>
+</dialog>
+
+<dialog id="askDlg" class="dlg" style="width:min(420px,92vw)">
+  <p id="askMsg" style="white-space:pre-line;margin:0 0 16px"></p>
+  <div class="row end"><button type="button" class="btn" id="askNo">取消</button><button type="button" class="btn primary" id="askOk">確定</button></div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/opencc-js@1.4.2/dist/umd/full.js"></script>
+<script src="fmt.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
