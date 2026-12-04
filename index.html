@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=Noto+Serif+TC:wght@500;900&family=LXGW+WenKai+TC:wght@400;700&family=Huninn&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=Noto+Serif+TC:wght@500;900&family=LXGW+WenKai+TC:wght@400;700&family=Huninn&family=Chiron+Hei+HK:wght@400;900&family=Chiron+GoRound+TC:wght@400;900&family=Chiron+Sung+HK:wght@400;900&family=Cactus+Classical+Serif&family=Chocolate+Classical+Sans&family=Iansui&family=Bpmf+Huninn&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -56,6 +56,7 @@
       </div>
       <div class="row wrap">
         <button class="btn sm" id="subAdd" title="在播放頭位置新增一句字幕">＋ 新增字幕</button>
+        <button class="btn sm" id="subImp">匯入 SRT</button>
         <button class="btn sm" id="subSrt">下載 SRT</button>
         <label class="chk"><input type="checkbox" id="subFollow" checked> 跟著播放</label>
       </div>
@@ -239,6 +240,19 @@
   <p class="hint">專案自動存在這台電腦的瀏覽器裡。要備份或帶到另一台電腦：按「匯出」存成專案檔，到另一台電腦按「匯入專案檔」，再到「素材」重新選一次影片檔就好（影片本身很大，不會包在專案檔裡）。</p>
   <div class="row end"><button type="button" class="btn" id="pjClose">關閉</button></div>
 </dialog>
+
+<dialog id="srtDlg" class="dlg">
+  <h2>匯入 SRT 字幕</h2>
+  <p class="hint" id="srtInfo"></p>
+  <label>這份字幕是哪一支影片的？</label>
+  <select id="srtTarget"></select>
+  <p class="hint" id="srtHint"></p>
+  <label class="chk"><input type="checkbox" id="srtReplace" checked> 取代這支影片原本的字幕</label>
+  <label>時間微調（字幕太早出現就填正數，太晚出現就填負數）</label>
+  <input type="number" id="srtShift" step="0.1" value="0">
+  <div class="row end"><button type="button" class="btn" id="srtNo">取消</button><button type="button" class="btn primary" id="srtGo">匯入</button></div>
+</dialog>
+<input type="file" id="srtFile" accept=".srt,.vtt,.txt,text/plain" hidden>
 
 <dialog id="chapDlg" class="dlg">
   <h2>YouTube 章節時間碼</h2>

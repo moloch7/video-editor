@@ -1,9 +1,16 @@
 // 畫面繪製：預覽與匯出共用，確保兩邊看到的一樣
 export const FONTS = [
-  { id: 'Noto Sans TC', name: '思源黑體', w: [400, 900] },
+  { id: 'Noto Sans TC', name: '思源黑體（標準）', w: [400, 900] },
+  { id: 'Chiron Hei HK', name: '昭源黑體（俐落）', w: [400, 900] },
+  { id: 'Chiron GoRound TC', name: '昭源圓體（圓潤）', w: [400, 900] },
   { id: 'Noto Serif TC', name: '思源宋體', w: [500, 900] },
-  { id: 'LXGW WenKai TC', name: '霞鶩文楷', w: [400, 700] },
-  { id: 'Huninn', name: '粉圓體', w: [400, 400] },
+  { id: 'Chiron Sung HK', name: '昭源宋體', w: [400, 900] },
+  { id: 'Cactus Classical Serif', name: '仙人掌明體（古典）', w: [400, 400] },
+  { id: 'Chocolate Classical Sans', name: '巧克力古典黑體', w: [400, 400] },
+  { id: 'LXGW WenKai TC', name: '霞鶩文楷（文青）', w: [400, 700] },
+  { id: 'Iansui', name: '芫荽（手寫感）', w: [400, 400] },
+  { id: 'Huninn', name: '粉圓體（可愛）', w: [400, 400] },
+  { id: 'Bpmf Huninn', name: '粉圓注音（字旁有注音）', w: [400, 400] },
 ];
 export const fontWeight = (id, bold) => { const f = FONTS.find(x => x.id === id) || FONTS[0]; return bold ? f.w[1] : f.w[0]; };
 export const fontCss = (id, bold, px) => `${fontWeight(id, bold)} ${Math.round(px)}px "${id}", "Noto Sans TC", sans-serif`;
@@ -129,13 +136,23 @@ export function drawTitle(ctx, it, W, H) {
 }
 
 /* 字幕樣式 */
+const SP = o => ({ font: 'Noto Sans TC', bold: true, color: '#ffffff', outline: '#000000', outW: 18, box: 'none', boxColor: '#ffe14d', shadow: false, glow: '', ...o });
 export const SUB_PRESETS = [
-  ['經典白字', { font: 'Noto Sans TC', bold: true, color: '#ffffff', outline: '#000000', outW: 18, box: 'none' }],
-  ['黃字黑邊', { font: 'Noto Sans TC', bold: true, color: '#ffe14d', outline: '#000000', outW: 18, box: 'none' }],
-  ['黑底白字', { font: 'Noto Sans TC', bold: false, color: '#ffffff', outline: '#000000', outW: 0, box: 'dark' }],
-  ['白底黑字', { font: 'Noto Sans TC', bold: true, color: '#1b1b1b', outline: '#000000', outW: 0, box: 'light' }],
-  ['綜藝粗框', { font: 'Huninn', bold: true, color: '#ffffff', outline: '#e8590c', outW: 30, box: 'none' }],
-  ['文青手寫', { font: 'LXGW WenKai TC', bold: false, color: '#fffaf0', outline: '#000000', outW: 0, box: 'none', shadow: true }],
+  ['經典白字', SP({})],
+  ['黃字黑邊', SP({ color: '#ffe14d' })],
+  ['粗黑大字', SP({ font: 'Chiron Hei HK', outW: 30 })],
+  ['電影感', SP({ bold: false, outW: 0, shadow: true })],
+  ['黑底白字', SP({ bold: false, outW: 0, box: 'dark' })],
+  ['白底黑字', SP({ color: '#1b1b1b', outW: 0, box: 'light' })],
+  ['黃底黑字', SP({ color: '#1b1b1b', outW: 0, box: 'color', boxColor: '#ffe14d' })],
+  ['粉彩底框', SP({ font: 'Huninn', color: '#4a2c2a', outW: 0, box: 'color', boxColor: '#f9d5d3' })],
+  ['綜藝粗框', SP({ font: 'Huninn', outline: '#e8590c', outW: 30 })],
+  ['圓體可愛', SP({ font: 'Chiron GoRound TC', outline: '#e05a8a', outW: 24 })],
+  ['霓虹發光', SP({ font: 'Chiron GoRound TC', outW: 0, glow: '#36e0ff' })],
+  ['文青手寫', SP({ font: 'LXGW WenKai TC', bold: false, color: '#fffaf0', outW: 0, shadow: true })],
+  ['手寫溫暖', SP({ font: 'Iansui', color: '#fff4e0', outline: '#5a3a1a', outW: 14 })],
+  ['古典明體', SP({ font: 'Cactus Classical Serif', bold: false, color: '#f5ecd7', outline: '#2b2117', outW: 10, shadow: true })],
+  ['注音字幕', SP({ font: 'Bpmf Huninn', outW: 16 })],
 ];
 export function drawSubtitle(ctx, text, W, H, st) {
   if (!text) return;
@@ -147,7 +164,7 @@ export function drawSubtitle(ctx, text, W, H, st) {
   const bottom = H - H * (st.pos ?? 7) / 100;
   const box = st.box || 'none', outW = st.outW ?? 18;
   if (box !== 'none') {
-    ctx.fillStyle = box === 'light' ? 'rgba(255,255,255,.92)' : 'rgba(0,0,0,.62)';
+    ctx.fillStyle = box === 'light' ? 'rgba(255,255,255,.92)' : box === 'color' ? (st.boxColor || '#ffe14d') : 'rgba(0,0,0,.62)';
     lines.forEach((l, i) => {
       const y = bottom - (lines.length - 1 - i) * lh, w = ctx.measureText(l).width;
       roundRect(ctx, W / 2 - w / 2 - px * 0.35, y - px * 1.0, w + px * 0.7, px * 1.3, px * 0.2); ctx.fill();
@@ -157,6 +174,7 @@ export function drawSubtitle(ctx, text, W, H, st) {
   if (st.shadow) { ctx.shadowColor = 'rgba(0,0,0,.75)'; ctx.shadowBlur = px * 0.25; ctx.shadowOffsetY = px * 0.06; }
   lines.forEach((l, i) => {
     const y = bottom - (lines.length - 1 - i) * lh;
+    if (st.glow) { ctx.save(); ctx.shadowColor = st.glow; ctx.shadowBlur = px * 0.6; ctx.shadowOffsetY = 0; ctx.fillStyle = st.glow; ctx.fillText(l, W / 2, y); ctx.shadowBlur = px * 0.25; ctx.fillText(l, W / 2, y); ctx.restore(); }
     if (outW > 0) ctx.strokeText(l, W / 2, y);
     ctx.fillText(l, W / 2, y);
   });

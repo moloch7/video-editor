@@ -294,7 +294,7 @@ function renderAssets() {
   const ul = $('assetList'); ul.textContent = '';
   for (const a of P.assets) {
     const li = document.createElement('li'); li.className = 'asset' + (files.has(a.id) ? '' : ' missing');
-    const st = a._st || a._ast || (!files.has(a.id) ? '需要重新連結' : a.raw && a.raw.done ? '字幕完成 · ' + (a.subs ? a.subs.length : 0) + ' 句' : a.raw && a.raw.until > 0 ? '字幕做到 ' + fmtShort(a.raw.until) + '（可接續）' : '');
+    const st = a._st || a._ast || (!files.has(a.id) ? '需要重新連結' : a.raw && a.raw.done ? '字幕完成 · ' + (a.subs ? a.subs.length : 0) + ' 句' : a.subs && a.subs.length ? '已匯入字幕 · ' + a.subs.length + ' 句' : a.raw && a.raw.until > 0 ? '字幕做到 ' + fmtShort(a.raw.until) + '（可接續）' : '');
     li.innerHTML = `<div class="thumb" style="background-image:url('${a.poster || ''}')"></div>
       <div class="nm" title="${esc(a.name)}">${esc(a.name)}</div>
       <div class="meta">${a.isImage ? '圖片 · ' + a.width + '×' + a.height : a.duration ? fmtDur(a.duration) : ''}${a.size ? ' · ' + fmtSize(a.size) : ''}</div>
@@ -307,6 +307,7 @@ function renderAssets() {
       if (a.isImage) { mk('加到時間軸', () => { commit(); P.main.push(newImageItem(a)); changed(); toast('已加到最後面'); }); mk('設為 Logo', () => setLogoFromFile(files.get(a.id))); }
       if (a.hasVideo) mk('加到時間軸', () => { commit(); P.main.push({ id: uid(), type: 'clip', assetId: a.id, in: 0, out: a.duration }); changed(); toast('已加到最後面'); });
       if (a.hasAudio) mk('當背景音樂', () => addMusic(a));
+      if (a.hasVideo || a.hasAudio) mk('匯入 SRT', () => pickSrt(a.id));
       if (a.hasAudio) {
         if (asrQueue.includes(a.id) || asrRunning === a.id) mk('停止字幕', () => stopAsr(a.id));
         else mk(a.raw && a.raw.done ? '重新產生字幕' : a.raw && a.raw.until > 0 ? '接續產生字幕' : '自動產生字幕', () => queueAsr(a.id), a.raw && a.raw.done ? '' : 'primary');
@@ -1151,7 +1152,7 @@ function ovInspector(box, ov) {
     <label>樣式</label><div class="chips" id="oSty">${OV_STYLES.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${ov.style === k}">${n}</button>`).join('')}</div>
     <label>出現方式</label><div class="chips" id="oAni">${OV_ANIMS.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${ov.anim === k}">${n}</button>`).join('')}</div>
     <label>位置</label><div class="chips" id="oPos">${OV_POS.map(([n], k) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
-    <label>字型</label><select id="oFont">${FONTS.map(f => `<option value="${f.id}" ${f.id === ov.font ? 'selected' : ''}>${f.name}</option>`).join('')}</select>
+    <label>字型</label><select id="oFont">${FONTS.map(f => `<option value="${f.id}" ${f.id === ov.font ? 'selected' : ''} style="font-family:'${f.id}'">${f.name}</option>`).join('')}</select>
     <label class="chk"><input type="checkbox" id="oBold" ${ov.bold !== false ? 'checked' : ''}> 粗體</label>
     ${slHtml('oSize', '字的大小', 2, 16, 0.25, ov.size || 6)}
     <label>字的顏色</label><div class="colors" id="oCol">${sw.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === ov.color}"></button>`).join('')}<input type="color" value="${/^#/.test(ov.color) ? ov.color : '#ffffff'}" aria-label="自訂顏色"></div>
@@ -1438,6 +1439,83 @@ $('subAdd').onclick = () => {
   select({ kind: 'sub', aid: a.id, sid: s.id, iid: it.id }, true); changed();
   setTimeout(() => { const ta = inspectorHost().querySelector('#sText'); if (ta) { ta.focus(); ta.select(); } }, 30);
 };
+/* ---------- 匯入 SRT ---------- */
+function parseSRT(text) {
+  const out = [], T = /(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})/;
+  const sec = m => (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4].padEnd(3, '0')) / 1000;
+  const lines = String(text).replace(/^﻿/, '').replace(/\r/g, '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].includes('-->')) continue;
+    const [l, r] = lines[i].split('-->'), a = l.match(T), b = r && r.match(T); if (!a || !b) continue;
+    const txt = []; let j = i + 1;
+    while (j < lines.length && lines[j].trim() !== '' && !lines[j].includes('-->')) { txt.push(lines[j]); j++; }
+    if (j < lines.length && lines[j].includes('-->') && txt.length && /^\d+$/.test(txt[txt.length - 1].trim())) txt.pop(); // 下一句的序號
+    const t = txt.join('\n').replace(/<[^>]+>/g, '').replace(/\{\\[^}]*\}/g, '').trim();
+    const s0 = sec(a), e0 = sec(b);
+    if (t && e0 > s0) out.push({ start: s0, end: e0, text: t });
+    i = j - 1;
+  }
+  return out.sort((x, y) => x.start - y.start);
+}
+async function readText(file) {
+  const buf = await file.arrayBuffer();
+  let t = new TextDecoder('utf-8').decode(buf);
+  if (t.includes('�')) { try { const b = new TextDecoder('big5').decode(buf); if (!b.includes('�') || (b.match(/�/g) || []).length < (t.match(/�/g) || []).length) t = b; } catch (e) {} }
+  return t;
+}
+let srtPending = null, srtPreAsset = null;
+function pickSrt(aid) { srtPreAsset = aid || null; $('srtFile').click(); }
+$('subImp').onclick = () => pickSrt(null);
+$('srtFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const list = parseSRT(await readText(f));
+  if (!list.length) return toast('這個檔案裡找不到字幕（要是 SRT 或 VTT 格式）');
+  srtPending = list;
+  const vids2 = P.assets.filter(a => (a.hasVideo || a.hasAudio) && a.duration);
+  if (!vids2.length && !P.main.length) return toast('先加入影片，再匯入字幕');
+  const last = list[list.length - 1].end;
+  $('srtInfo').textContent = '「' + f.name + '」共 ' + list.length + ' 句，最後一句在 ' + fmtTC(last, false) + '。';
+  const used = new Set(P.main.filter(i => i.type === 'clip').map(i => i.assetId));
+  const guess = srtPreAsset || (vids2.find(a => a.name.replace(/\.[^.]+$/, '') === f.name.replace(/\.(srt|vtt|txt)$/i, '')) || vids2.find(a => used.has(a.id)) || vids2[0] || {}).id;
+  $('srtTarget').innerHTML = vids2.map(a => `<option value="a:${a.id}" ${a.id === guess ? 'selected' : ''}>${esc(a.name)}（${fmtDur(a.duration)}）</option>`).join('') +
+    (P.main.length ? `<option value="tl">整條剪好的時間軸（從 0:00 開始，剪好的影片做的字幕選這個）</option>` : '');
+  $('srtShift').value = 0; updateSrtHint(); $('srtDlg').showModal();
+};
+function updateSrtHint() {
+  const v = $('srtTarget').value;
+  $('srtHint').textContent = v === 'tl' ? '字幕時間對照目前時間軸，匯入後會自動分配到每一段影片，之後剪接也會跟著走。' : '字幕稿產生器或原始影片做的 SRT 選這個。字幕會跟著這支影片走，剪掉、移動片段都會自動對齊。';
+  $('srtReplace').parentElement.hidden = v === 'tl';
+}
+$('srtTarget').onchange = updateSrtHint;
+$('srtNo').onclick = () => $('srtDlg').close();
+$('srtGo').onclick = () => {
+  const list = srtPending; if (!list) return;
+  const shift = -(parseFloat($('srtShift').value) || 0), v = $('srtTarget').value;
+  commit();
+  let n = 0;
+  if (v.startsWith('a:')) {
+    const a = asset(v.slice(2)); if (!a) return;
+    const add = list.map(x => ({ id: uid(), start: Math.max(0, x.start + shift), end: Math.max(0.1, x.end + shift), text: x.text })).filter(x => x.end > x.start);
+    a.subs = $('srtReplace').checked || !a.subs ? add : [...a.subs, ...add].sort((x, y) => x.start - y.start);
+    n = add.length;
+  } else {
+    // 時間軸時間 → 分配到底下的每一段影片（原始影片時間）
+    for (const x of list) {
+      const s0 = x.start + shift, e0 = x.end + shift;
+      for (const it of P.main) {
+        if (it.type !== 'clip') continue;
+        const a2 = Math.max(s0, it._s), b2 = Math.min(e0, it._s + itemDur(it)); if (b2 - a2 < 0.05) continue;
+        const a = asset(it.assetId); if (!a) continue; a.subs = a.subs || [];
+        a.subs.push({ id: uid(), start: srcAt(it, a2), end: srcAt(it, b2), text: x.text }); n++;
+      }
+    }
+    for (const a of P.assets) if (a.subs) a.subs.sort((x, y) => x.start - y.start);
+  }
+  srtPending = null; $('srtDlg').close(); changed(); switchTab('subs');
+  const shown = tlSubs().length;
+  toast('已匯入 ' + n + ' 句字幕' + (v.startsWith('a:') && !P.main.some(i => i.assetId === v.slice(2)) ? '（這支影片還沒放到時間軸上，加上去就會看到）' : '，時間軸上目前有 ' + shown + ' 句'), 4000);
+};
+
 function srtText() { return F.toSRT(tlSubs().map(s => ({ start: s.s, end: s.e, text: s.text })), 'auto', total); }
 async function download(name, blob) {
   // 在 Claude 預覽裡要透過平台下載；正式網址直接下載
@@ -1481,22 +1559,26 @@ function bindSubStyle() {
   const st = P.subStyle, box = $('subStyleBox');
   const sw = ['#ffffff', '#ffe14d', '#f0a64a', '#9be7c4', '#1b1b1b'], ow = ['#000000', '#ffffff', '#e8590c', '#2d6a4c', '#3b6fd8'];
   box.innerHTML = `<div class="chips" id="ssPre">${SUB_PRESETS.map(([n], k) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
-    <label>字型</label><select id="ssFont">${FONTS.map(f => `<option value="${f.id}" ${f.id === (st.font || 'Noto Sans TC') ? 'selected' : ''}>${f.name}</option>`).join('')}</select>
+    <label>字型</label><select id="ssFont">${FONTS.map(f => `<option value="${f.id}" ${f.id === (st.font || 'Noto Sans TC') ? 'selected' : ''} style="font-family:'${f.id}'">${f.name}</option>`).join('')}</select>
     <label class="chk"><input type="checkbox" id="ssBold" ${st.bold !== false ? 'checked' : ''}> 粗體</label>
     ${slHtml('ssSize', '大小', 3, 10, 0.25, st.size || 5.5)}${slHtml('ssPos', '離底部的距離', 2, 45, 1, st.pos ?? 7)}
     <label>字的顏色</label><div class="colors" id="ssCol">${sw.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === st.color}"></button>`).join('')}<input type="color" value="${st.color || '#ffffff'}" aria-label="自訂顏色"></div>
     <label>外框顏色</label><div class="colors" id="ssOut">${ow.map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === st.outline}"></button>`).join('')}</div>
     ${slHtml('ssOw', '外框粗細', 0, 40, 1, st.outW ?? 18)}
-    <label>底框</label><div class="chips" id="ssBox">${[['none', '無'], ['dark', '半透明黑底'], ['light', '白底']].map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${(st.box || 'none') === k}">${n}</button>`).join('')}</div>
-    <p class="hint">樣式會套用到全部字幕，預覽畫面上馬上看得到。</p>`;
+    <label>底框</label><div class="chips" id="ssBox">${[['none', '無'], ['dark', '半透明黑底'], ['light', '白底'], ['color', '彩色底']].map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${(st.box || 'none') === k}">${n}</button>`).join('')}</div>
+    ${st.box === 'color' ? `<label>底框顏色</label><div class="colors" id="ssBoxC">${['#ffe14d', '#f9d5d3', '#cfe8d5', '#cfe0f7', '#f0a64a', '#1b1b1b'].map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === st.boxColor}"></button>`).join('')}<input type="color" value="${st.boxColor || '#ffe14d'}" aria-label="自訂底框顏色"></div>` : ''}
+    <label class="chk"><input type="checkbox" id="ssShadow" ${st.shadow ? 'checked' : ''}> 陰影</label>
+    <label>發光</label><div class="colors" id="ssGlow"><button class="chip" data-c="" aria-pressed="${!st.glow}" style="width:auto;padding:0 10px">無</button>${['#36e0ff', '#ff5fa2', '#ffe14d', '#7dffa1'].map(c => `<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${c === st.glow}"></button>`).join('')}</div>
+    <p class="hint">樣式會套用到全部字幕，預覽畫面上馬上看得到。有些字型只有一種粗細，勾「粗體」不會變粗。</p>`;
   const $b = q => box.querySelector(q), redo = () => { bindSubStyle(); if (!playing) draw(); };
-  $b('#ssPre').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); Object.assign(st, SUB_PRESETS[+b.dataset.k][1]); if (!SUB_PRESETS[+b.dataset.k][1].shadow) delete st.shadow; scheduleSave(); redo(); });
-  $b('#ssFont').onchange = e => { commit(); st.font = e.target.value; scheduleSave(); redo(); };
+  $b('#ssPre').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); Object.assign(st, SUB_PRESETS[+b.dataset.k][1]); needFont(fontCss(st.font, st.bold !== false, 40), '字幕預覽'); scheduleSave(); redo(); });
+  $b('#ssFont').onchange = e => { commit(); st.font = e.target.value; needFont(fontCss(st.font, st.bold !== false, 40), '字幕預覽'); scheduleSave(); redo(); };
   $b('#ssBold').onchange = e => { commit(); st.bold = e.target.checked; scheduleSave(); redo(); };
   const rng = (id, key, fmt) => { const el = $b('#' + id), lab = $b('#' + id + 'V'); const show = () => lab.textContent = fmt(+el.value); show(); el.onpointerdown = beginEdit; el.onkeydown = beginEdit; el.oninput = () => { st[key] = +el.value; show(); if (!playing) draw(); }; el.onchange = () => { endEdit(); }; };
   rng('ssSize', 'size', v => v.toFixed(1)); rng('ssPos', 'pos', v => v + '%'); rng('ssOw', 'outW', v => v);
   const cols = (id, key) => { const g = $b(id); g.querySelectorAll('button').forEach(b => b.onclick = () => { commit(); st[key] = b.dataset.c; scheduleSave(); redo(); }); const ci = g.querySelector('input[type=color]'); if (ci) { ci.onfocus = beginEdit; ci.oninput = () => { st[key] = ci.value; if (!playing) draw(); }; ci.onchange = () => endEdit(); } };
-  cols('#ssCol', 'color'); cols('#ssOut', 'outline');
+  cols('#ssCol', 'color'); cols('#ssOut', 'outline'); if ($b('#ssBoxC')) cols('#ssBoxC', 'boxColor'); cols('#ssGlow', 'glow');
+  $b('#ssShadow').onchange = e => { commit(); st.shadow = e.target.checked; scheduleSave(); redo(); };
   $b('#ssBox').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); st.box = b.dataset.k; scheduleSave(); redo(); });
 }
 $('projName').onchange = () => { P.name = $('projName').value.trim() || '未命名專案'; scheduleSave(); };
