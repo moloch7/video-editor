@@ -286,6 +286,7 @@ dropEl.ondragleave = () => dropEl.classList.remove('over');
 window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('drop', async e => {
   e.preventDefault(); dropEl.classList.remove('over');
+  { const fs = [...(e.dataTransfer.files || [])], q = fs.find(f => /\.qcut(\.json)?$/i.test(f.name)); if (q) return importProjectFile(q); }
   const items = [...(e.dataTransfer.items || [])];
   if (items.length && items[0].getAsFileSystemHandle) {
     try {
@@ -1088,7 +1089,7 @@ function projectInspector(box) {
     <button class="btn sm" id="lgUp">${P.logo ? '換一張 Logo' : '上傳 Logo 圖片'}</button><p class="hint">建議用去背的 PNG。整支影片都會顯示。</p>
     <h3>結尾</h3>${slHtml('endF', '淡出到黑（秒）', 0, 5, 0.5, P.endFade || 0)}</div>
     <div class="sp" data-sub="c"><div class="row wrap"><button class="btn sm" id="pjOpen">我的專案…</button><button class="btn sm" id="pjExp">下載剪接進度檔</button></div>
-    <p class="hint">${P.lastBackup ? '上次下載進度檔：' + fmtWhen(P.lastBackup) : '這個專案還沒下載過進度檔。'}<br>要換電腦接著剪：下載進度檔（.qcut.json），在另一台電腦的「我的專案」按「打開剪接進度檔」，再重新選一次影片檔。</p></div>
+    <p class="hint">${P.lastBackup ? '上次下載進度檔：' + fmtWhen(P.lastBackup) : '這個專案還沒下載過進度檔。'}<br>要換電腦接著剪：下載進度檔（.qcut），在另一台電腦的「我的專案」按「打開剪接進度檔」，再重新選一次影片檔。</p></div>
     <div class="sp" data-sub="d"><p class="hint" style="line-height:1.9">空白鍵 播放／暫停<br>S 在播放頭切割<br>Delete 刪除選取<br>← → 移動一格（加 Shift 移動 1 秒）<br>Ctrl+Z 復原 · Ctrl+Shift+Z 重做<br>T 文字頁 · X 疊字 · M 章節標記<br>Ctrl+滾輪 縮放時間軸</p></div>`;
   localSub(box, 'pj');
   const fitAll = f => { commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.tf = { ...(x.tf || {}), fit: f }; changed(); toast('已套用到全部影片和圖片'); };
@@ -1695,6 +1696,7 @@ async function download(name, blob) {
     try { await dl.save({ filename: /\.srt$/i.test(name) ? name + '.txt' : name, data: blob }); return true; }
     catch (e) {
       if (e && e.code === 'declined') return false;
+      if (/\.qcut$/i.test(name)) { try { await dl.save({ filename: name + '.json', data: blob }); return true; } catch (e2) {} }
       if (/\.(xml|fcpxml)$/i.test(name)) { try { await dl.save({ filename: name + '.txt', data: blob }); toast('預覽版只能存成 .txt，下載後把檔名最後的 .txt 刪掉就好', 4500); return true; } catch (e2) {} }
       toast('無法下載：' + ((e && (e.message || e.code)) || e)); return false;
     }
@@ -2117,7 +2119,7 @@ async function exportProjectFile(id) {
   if (!cur) { data.lastBackup = Date.now(); await DB.put('proj:' + id, data); }
   const blob = new Blob([JSON.stringify({ app: 'Q Cut', version: 1, exported: new Date().toISOString(), project: data })], { type: 'application/json' });
   const d = new Date(), p2 = n => String(n).padStart(2, '0');
-  const ok = await download(safeName(data.name) + '_剪接進度_' + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + '.qcut.json', blob);
+  const ok = await download(safeName(data.name) + '_剪接進度_' + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + '.qcut', blob);
   if (ok) { toast('剪接進度檔已下載（不含影片，影片要另外帶）', 3500); if (cur) { scheduleSave(); renderInspector.force = true; renderInspector(); } }
   else if (cur) delete P.lastBackup;
   if (document.getElementById('projDlg').open) renderProjects();
@@ -2130,9 +2132,22 @@ async function importProjectFile(file) {
   return importData(data);
 }
 async function importData(data, extra) {
-  data.id = uid(); delete data.packNames;
+  delete data.packNames;
   const list = (await DB.get('projList')) || [];
-  if (list.some(x => x.name === data.name)) data.name += '（匯入）';
+  const loc = data.id && list.find(x => x.id === data.id);
+  if (loc) {
+    // 同一個專案：檔案比較新才問要不要取代，不然直接打開這台電腦上的
+    const fileT = data.updated || 0, locT = loc.updated || 0;
+    let useFile = false;
+    if (fileT > locT + 60000) useFile = await ask('這台電腦上已經有「' + (loc.name || '') + '」（最後修改 ' + fmtWhen(locT) + '）。\n進度檔裡的版本比較新（' + fmtWhen(fileT) + '），要用進度檔取代嗎？\n（這台電腦上的會先存成一份舊版本）', '用進度檔的版本');
+    if (!useFile) {
+      if (loc.id !== P.id) await switchProject(loc.id); else $('projDlg').open && $('projDlg').close();
+      if (extra) { for (const a of P.assets) { const c = extra.get(a.name + '|' + a.size); if (c && !files.has(a.id)) { files.set(a.id, c[0]); handles.set(a.id, c[1]); DB.put('h:' + a.id, c[1]); } } refreshRelink(); changed(); }
+      return toast(fileT > locT + 60000 ? '已打開這台電腦上的版本' : '這台電腦上的版本是一樣或比較新的，已直接打開', 4000);
+    }
+    const old = loc.id === P.id ? serialize() : await DB.get('proj:' + loc.id);
+    if (old) await saveVersion(old, '被進度檔取代前');
+  } else if (!data.id) data.id = uid();
   await saveNow(); const carry = teardown();
   if (extra) for (const [k, v] of extra) carry.set(k, v);
   await openProject(data, carry); await saveNow();
@@ -2169,6 +2184,7 @@ async function renderCloudBox() {
   }
   box.innerHTML = `<div class="head">${icon('cloud')}<b>Google 雲端硬碟</b><span class="hint" style="margin:0">已連線 ${esc(Cloud.cloudEmail())}</span><span class="grow"></span><button class="btn sm ghost" id="cloudOut">中斷連線</button></div>
     <div class="row wrap" style="margin:6px 0 0"><label class="chk" style="margin:0"><input type="checkbox" id="cloudAutoChk" ${cloudAuto() ? 'checked' : ''}> 自動同步目前的專案</label><span class="grow"></span><button class="btn sm" id="cloudNow">${icon('upload')}立即存到雲端</button></div>
+    ${cloudErr ? `<p class="hint" style="color:var(--warn,#e0884a);margin:6px 0 0">上次同步失敗：${esc(cloudErr)}</p>` : ''}
     <ul class="cloudlist" id="cloudList"><li class="hint">讀取雲端上的專案…</li></ul>`;
   box.querySelector('#cloudOut').onclick = () => { Cloud.disconnect(); cloudLast = 0; cloudState(); renderCloudBox(); toast('已中斷連線（雲端上的檔案還在）'); };
   box.querySelector('#cloudAutoChk').onchange = e => { store.set('cloudAuto', e.target.checked ? '1' : '0'); if (e.target.checked) syncCloud(); };
@@ -2209,6 +2225,12 @@ async function openProjects() { if (playing) pause(); await saveNow(); await ren
 $('projBtn').onclick = openProjects;
 $('pjNew').onclick = createProject;
 $('pjImport').onclick = () => $('pjFile').click();
+// 安裝成 App 後，在電腦裡雙擊 .qcut 檔就會從這裡打開
+const isQcut = f => /\.qcut(\.json)?$/i.test(f.name);
+if ('launchQueue' in window) window.launchQueue.setConsumer(async p => {
+  if (!p.files || !p.files.length) return;
+  try { const f = await p.files[0].getFile(); if (isQcut(f)) { await ready; importProjectFile(f); } } catch (e) { toast('打不開這個檔案：' + (e.message || e)); }
+});
 $('pjFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importProjectFile(f); };
 
 /* =========================================================
@@ -2265,7 +2287,7 @@ async function restoreVersion(id, v) {
   toast('已還原成 ' + fmtWhen(v.t) + ' 的版本');
 }
 async function versionAsNew(v) {
-  const data = JSON.parse(JSON.stringify(v.data));
+  const data = JSON.parse(JSON.stringify(v.data)); data.id = uid();
   data.name = (data.name || '專案') + '（' + fmtWhen(v.t).slice(5) + ' 版）';
   $('verDlg').close(); await importData(data);
 }
@@ -2342,7 +2364,7 @@ async function doPack() {
     }
     $('packState').textContent = '寫入剪接進度和 XML…';
     const data = serialize(); data.packNames = Object.fromEntries(names);
-    await writeText(dir, base + '.qcut.json', JSON.stringify({ app: 'Q Cut', version: 1, exported: new Date().toISOString(), packed: true, project: data }));
+    await writeText(dir, base + '.qcut', JSON.stringify({ app: 'Q Cut', version: 1, exported: new Date().toISOString(), packed: true, project: data }));
     if (P.main.length) for (const [fn, txt] of nleFiles(nleTimeline(names), ['fcp7', 'fcpx'])) await writeText(dir, fn, txt);
     if (tlSubs().length) await writeText(dir, base + '.srt', srtText());
     await writeText(dir, '說明.txt', [
@@ -2368,8 +2390,8 @@ $('pjPackOpen').hidden = !canPack();
 $('pjPackOpen').onclick = async () => {
   let dir; try { dir = await window.showDirectoryPicker({ id: 'qcut-pack', mode: 'read' }); } catch (e) { return; }
   try {
-    let jf = null; for await (const [n, h] of dir.entries()) if (h.kind === 'file' && /\.qcut\.json$/i.test(n)) { jf = h; break; }
-    if (!jf) return toast('這個資料夾裡找不到 .qcut.json，請選 Q Cut 打包出來的那個資料夾', 4500);
+    let jf = null; for await (const [n, h] of dir.entries()) if (h.kind === 'file' && /\.qcut(\.json)?$/i.test(n)) { jf = h; break; }
+    if (!jf) return toast('這個資料夾裡找不到剪接進度檔（.qcut），請選 Q Cut 打包出來的那個資料夾', 4500);
     const obj = JSON.parse(await (await jf.getFile()).text()), data = obj && (obj.app === 'Q Cut' || obj.app === '剪接高手') && obj.project;
     if (!data || !Array.isArray(data.main)) return toast('這不是 Q Cut 的剪接進度檔');
     let media = null; try { media = await dir.getDirectoryHandle('素材'); } catch (e) {}
@@ -2388,6 +2410,7 @@ $('pjClose').onclick = () => $('projDlg').close();
    ========================================================= */
 window.addEventListener('beforeunload', e => { if (asrRunning || exCtrl) { e.preventDefault(); e.returnValue = ''; } });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+let readyRes; const ready = new Promise(r => readyRes = r);
 (async () => {
   const cid = await DB.get('currentProj');
   let data = cid ? await DB.get('proj:' + cid) : null;
@@ -2397,5 +2420,6 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) saveN
   await loadCustomFonts();
   await openProject(data || newProject(), null);
   if (data) { await saveNow(); DB.del('project'); $('saveState').textContent = '已載入上次的專案'; }
+  readyRes();
 })();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

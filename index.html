@@ -323,10 +323,10 @@
   <h2>我的專案</h2>
   <div class="cloudbox" id="cloudBox"></div>
   <h3>這台電腦上的專案</h3>
-  <div class="row wrap"><button type="button" class="btn primary" id="pjNew">＋ 新專案</button><button type="button" class="btn" id="pjImport">打開剪接進度檔…</button><button type="button" class="btn" id="pjPackOpen">打開打包資料夾…</button><input type="file" id="pjFile" accept=".json,application/json" hidden></div>
+  <div class="row wrap"><button type="button" class="btn primary" id="pjNew">＋ 新專案</button><button type="button" class="btn" id="pjImport">打開剪接進度檔…</button><button type="button" class="btn" id="pjPackOpen">打開打包資料夾…</button><input type="file" id="pjFile" accept=".qcut,.json,application/json" hidden></div>
   <ul id="pjList" class="pjlist"></ul>
   <p class="hint">專案會自動存在這台電腦的瀏覽器裡。要留一份備份，或換到另一台電腦接著剪：</p>
-  <ol class="hint steps"><li><b>最省事：</b>「輸出」→「打包專案（含影片）」，把整個資料夾複製到隨身碟，在另一台電腦按「打開打包資料夾」，影片會自動接上</li><li><b>只帶進度：</b>按專案旁的「下載進度檔」（<code>.qcut.json</code>），到另一台電腦按「打開剪接進度檔」，再到「素材」重新選一次影片</li><li>每個專案每 10 分鐘會自動留一份舊版本，按「舊版本」可以還原</li></ol>
+  <ol class="hint steps"><li><b>最省事：</b>「輸出」→「打包專案（含影片）」，把整個資料夾複製到隨身碟，在另一台電腦按「打開打包資料夾」，影片會自動接上</li><li><b>只帶進度：</b>按專案旁的「下載進度檔」（<code>.qcut</code>），到另一台電腦按「打開剪接進度檔」，再到「素材」重新選一次影片</li><li>每個專案每 10 分鐘會自動留一份舊版本，按「舊版本」可以還原</li></ol>
   <div class="row end"><button type="button" class="btn" id="pjClose">關閉</button></div>
 </dialog>
 
@@ -408,7 +408,7 @@
 <dialog id="packDlg" class="dlg" style="width:min(520px,94vw)">
   <h2>打包專案（含影片）</h2>
   <p class="hint">會在你選的位置建立一個資料夾，裡面放：</p>
-  <ul class="hint steps"><li><b>素材</b> 資料夾：這個專案用到的影片、音樂、照片（複製一份，原檔不動）</li><li><b>.qcut.json</b>：Q Cut 的剪接進度</li><li><b>.xml／.fcpxml</b>：給 Premiere、DaVinci、Final Cut 用</li><li><b>.srt</b>：字幕（有字幕才會有）</li></ul>
+  <ul class="hint steps"><li><b>素材</b> 資料夾：這個專案用到的影片、音樂、照片（複製一份，原檔不動）</li><li><b>.qcut</b>：Q Cut 的剪接進度</li><li><b>.xml／.fcpxml</b>：給 Premiere、DaVinci、Final Cut 用</li><li><b>.srt</b>：字幕（有字幕才會有）</li></ul>
   <p class="hint" id="packInfo"></p>
   <div class="bar" id="packProg" hidden><i id="packBar"></i></div>
   <p class="hint" id="packState"></p>

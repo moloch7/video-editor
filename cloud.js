@@ -32,6 +32,7 @@ export async function connect(interactive) {
       client_id: CLIENT_ID, scope: SCOPE, prompt: interactive ? '' : 'none', login_hint: S.get('email') || undefined,
       callback: async r => {
         if (r.error) { rej(new Error(r.error === 'access_denied' ? '你取消了登入' : 'Google 登入失敗：' + r.error)); return; }
+        if (google.accounts.oauth2.hasGrantedAllScopes && !google.accounts.oauth2.hasGrantedAllScopes(r, 'https://www.googleapis.com/auth/drive.file')) { rej(new Error('登入時沒有勾選「Google 雲端硬碟」的權限。請再按一次連線，並勾選允許 Q Cut 存取雲端硬碟檔案')); return; }
         token = r.access_token; tokenExp = Date.now() + (r.expires_in || 3600) * 1000;
         try { const u = await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + token } })).json(); email = u.email || ''; S.set('email', email); } catch (e) {}
         res(true);
@@ -49,7 +50,13 @@ async function api(url, opt = {}) {
   if (!isOnline()) throw Object.assign(new Error('需要重新連線 Google'), { needAuth: true });
   const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + token, ...(opt.headers || {}) } });
   if (r.status === 401) { token = null; throw Object.assign(new Error('需要重新連線 Google'), { needAuth: true }); }
-  if (!r.ok) throw new Error('Google 雲端硬碟錯誤 ' + r.status + '：' + (await r.text()).slice(0, 160));
+  if (!r.ok) {
+    const t = await r.text();
+    if (r.status === 403 && /accessNotConfigured|SERVICE_DISABLED|has not been used/i.test(t)) throw new Error('Google 雲端硬碟功能還沒在 Google 那邊開啟（設定問題，請聯絡做 App 的人）');
+    if (r.status === 403 && /insufficient|PERMISSION_DENIED|scope/i.test(t)) { token = null; throw Object.assign(new Error('沒有雲端硬碟權限。請中斷連線後重新連線，並勾選允許 Q Cut 存取雲端硬碟檔案'), { needAuth: true }); }
+    if (r.status === 429 || r.status >= 500) throw new Error('Google 雲端硬碟暫時忙碌，稍後會再試');
+    throw new Error('Google 雲端硬碟錯誤 ' + r.status + '：' + t.slice(0, 160));
+  }
   return r;
 }
 const q = s => encodeURIComponent(s);
