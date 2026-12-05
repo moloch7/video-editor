@@ -2152,7 +2152,7 @@ async function importData(data, extra) {
   if (extra) for (const [k, v] of extra) carry.set(k, v);
   await openProject(data, carry); await saveNow();
   $('projDlg').close(); switchTab('media');
-  toast(missingAssets().length ? '已打開剪接進度。請在「素材」按「選擇影片檔」，重新選一次這些影片' : '已打開剪接進度' + (extra ? '，影片都接上了' : ''), 5000);
+  toast(missingAssets().length ? '已讀入剪接進度。請在「素材」按「選擇影片檔」，重新選一次這些影片' : '已打開剪接進度' + (extra ? '，影片都接上了' : ''), 5000);
 }
 const fmtWhen = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
 async function renderProjects() {
@@ -2222,7 +2222,13 @@ async function openCloudProject(f, loc) {
   } catch (e) { toast(e.message, 4000); }
 }
 async function openProjects() { if (playing) pause(); await saveNow(); await renderProjects(); $('projDlg').showModal(); renderCloudBox(); }
-$('projBtn').onclick = openProjects;
+menu('projBtn', 'projMenu');
+$('pmAll').onclick = openProjects;
+$('pmNew').onclick = createProject;
+$('pmOpen').onclick = () => $('pjFile').click();
+$('pmPack').onclick = () => { if (!canPack()) return toast('讀入打包資料夾要用電腦版的 Chrome 或 Edge', 4000); $('pjPackOpen').click(); };
+$('pmVer').onclick = () => openVersions();
+$('emptyOpen').onclick = $('emptyOpen2').onclick = () => $('pjFile').click();
 $('pjNew').onclick = createProject;
 $('pjImport').onclick = () => $('pjFile').click();
 // 安裝成 App 後，在電腦裡雙擊 .qcut 檔就會從這裡打開
