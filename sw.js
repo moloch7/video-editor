@@ -1,6 +1,6 @@
 // 離線快取：程式本體先抓網路最新版，抓不到才用快取
-const C = 'vedit-v6';
-const CORE = ['./', 'index.html', 'style.css', 'app.js', 'asr.js', 'export.js', 'render.js', 'analyze.js', 'fmt.js', 'vendor/mediabunny.min.mjs', 'icon-192.png', 'manifest.webmanifest'];
+const C = 'vedit-v7';
+const CORE = ['./', 'index.html', 'style.css', 'app.js', 'asr.js', 'export.js', 'render.js', 'analyze.js', 'cloud.js', 'fmt.js', 'vendor/mediabunny.min.mjs', 'icon-192.png', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C && k.startsWith('vedit-v')).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {

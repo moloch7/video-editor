@@ -1,6 +1,6 @@
 {
-  "name": "剪接高手",
-  "short_name": "剪接高手",
+  "name": "Q Cut 影片剪接",
+  "short_name": "Q Cut",
   "description": "在瀏覽器裡剪影片、自動產生字幕、加文字頁、匯出高畫質 MP4",
   "start_url": "./",
   "scope": "./",

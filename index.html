@@ -3,47 +3,87 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>剪接高手</title>
+<title>Q Cut</title>
 <meta name="theme-color" content="#16130f">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-192.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Q Cut">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=Noto+Serif+TC:wght@500;900&family=LXGW+WenKai+TC:wght@400;700&family=Huninn&family=Chiron+Hei+HK:wght@400;900&family=Chiron+GoRound+TC:wght@400;900&family=Chiron+Sung+HK:wght@400;900&family=Cactus+Classical+Serif&family=Chocolate+Classical+Sans&family=Iansui&family=Bpmf+Huninn&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("vedit.theme")||"dark";if(t==="auto")t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;document.querySelector('meta[name=theme-color]').content=t==="light"?"#fbf8f2":"#16130f"}catch(e){}</script>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-start" viewBox="0 0 24 24"><path d="M19 19L9 12l10-7z"/><path d="M5 5v14"/></symbol>
+<symbol id="i-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.12 15.88M14.47 14.48L20 20M8.12 8.12L12 12"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+<symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></symbol>
+<symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 000 11H13"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
+<symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a1 1 0 001 1h12a1 1 0 001-1v-6"/></symbol>
+<symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+<symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+<symbol id="i-text" viewBox="0 0 24 24"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></symbol>
+<symbol id="i-cc" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 12h4M13 12h4M7 15.5h6M15 15.5h2"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+<symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></symbol>
+<symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></symbol>
+<symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h1M7 8v8M11 5v14M15 9v6M19 11v2"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3"/></symbol>
+<symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9.5l-4.7 1.9L12 16l-1.8-4.6L5.5 9.5l4.7-1.9z"/><path d="M19 15l.7 1.7 1.8.8-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.8z"/></symbol>
+<symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 01-.5-9 6 6 0 0111.5 1.5 3.75 3.75 0 01-.5 7.5z"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></symbol>
+</defs></svg>
 <header class="top">
-  <div class="brand"><img src="icon-192.png" alt="" width="26" height="26"><span>剪接高手</span></div>
-  <button class="btn" id="projBtn" title="開啟、新增、備份專案">我的專案</button>
+  <div class="brand"><img src="icon.svg" alt="" width="26" height="26"><span>Q Cut</span></div>
+  <button class="btn ghost" id="projBtn" title="開啟、新增、備份專案"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>我的專案</button>
   <input id="projName" class="projname" aria-label="專案名稱" spellcheck="false">
   <span id="saveState" class="savestate"></span>
+  <button class="cloudstate" id="cloudState" hidden></button>
   <div class="topbtns">
-    <button class="ibtn" id="undoBtn" title="復原（Ctrl+Z）" aria-label="復原">↶</button>
-    <button class="ibtn" id="redoBtn" title="重做（Ctrl+Shift+Z）" aria-label="重做">↷</button>
-    <button class="btn" id="addOvBtn" title="在影片上加一段文字（X）">＋ 疊字</button>
-    <button class="btn" id="addTitleBtn" title="在播放頭位置插入文字頁（T）">＋ 文字頁</button>
-    <button class="btn" id="chapBtn" title="產生 YouTube 章節時間碼">章節</button>
-    <button class="btn" id="coverBtn" title="用目前畫面做封面">封面</button>
-    <button class="btn primary" id="exportBtn">匯出</button>
+    <button class="ibtn" id="undoBtn" title="復原（Ctrl+Z）" aria-label="復原"><svg class="i" aria-hidden="true"><use href="#i-undo"/></svg></button>
+    <button class="ibtn" id="redoBtn" title="重做（Ctrl+Shift+Z）" aria-label="重做"><svg class="i" aria-hidden="true"><use href="#i-redo"/></svg></button>
+    <div class="mwrap">
+      <button class="btn primary" id="outMenuBtn" aria-haspopup="true" aria-expanded="false"><svg class="i" aria-hidden="true"><use href="#i-export"/></svg>輸出<svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="menu right" id="outMenu" role="menu" hidden>
+        <button role="menuitem" id="exportBtn"><b>匯出影片／聲音…</b><small>MP4、M4A，720p～4K</small></button>
+        <button role="menuitem" id="coverBtn"><b>擷取封面…</b><small>用目前畫面做 YouTube 縮圖、IG 封面</small></button>
+        <button role="menuitem" id="chapBtn"><b>YouTube 章節時間碼…</b><small>複製貼到影片說明欄</small></button>
+        <button role="menuitem" id="srtMenuBtn"><b>下載 SRT 字幕</b><small>上傳 YouTube 用</small></button>
+        <hr>
+        <button role="menuitem" id="backupBtn"><b>下載剪接進度檔</b><small id="backupWhen">存下剪到一半的進度，換電腦也能接著剪</small></button>
+      </div>
+    </div>
   </div>
 </header>
 
 <div class="work">
   <aside class="panel left">
     <div class="tabs" role="tablist">
-      <button role="tab" data-tab="media" aria-selected="true">素材</button>
-      <button role="tab" data-tab="subs" aria-selected="false">字幕</button>
-      <button role="tab" data-tab="settings" aria-selected="false">設定</button>
-      <button role="tab" data-tab="props" class="mobile-only" aria-selected="false">屬性</button>
+      <button role="tab" data-tab="media" aria-selected="true"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>素材</button>
+      <button role="tab" data-tab="subs" aria-selected="false"><svg class="i" aria-hidden="true"><use href="#i-cc"/></svg>字幕</button>
+      <button role="tab" data-tab="settings" aria-selected="false"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>設定</button>
+      <button role="tab" data-tab="props" class="mobile-only" aria-selected="false"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>屬性</button>
     </div>
 
     <section class="tabpane" data-pane="media">
       <div id="drop" class="drop" tabindex="0" role="button">
-        <strong>＋ 加入影片</strong>
-        <span>拖曳到這裡，或點一下選檔<br>影片、音樂、照片都可以（數 GB、數小時也沒問題）</span>
+        <svg class="i" aria-hidden="true"><use href="#i-upload"/></svg><strong>加入影片、音樂、照片</strong>
+        <span>拖曳到這裡，或點一下選檔<br>數 GB、數小時的影片也沒問題</span>
       </div>
       <input type="file" id="fileInput" multiple accept="video/*,audio/*,image/*,.mov,.mkv,.m4a,.mts" hidden>
       <div id="relink" class="notice" hidden></div>
@@ -70,6 +110,14 @@
     </section>
 
     <section class="tabpane" data-pane="settings" hidden>
+      <div class="subtabs" data-group="set">
+        <button data-s="style">字幕樣式</button><button data-s="asr">自動字幕</button><button data-s="rules">規則</button><button data-s="fonts">字型</button><button data-s="ui">介面</button>
+      </div>
+      <div class="sp" data-sub="style">
+      <div id="subStyleBox"></div>
+
+      </div>
+      <div class="sp" data-sub="asr">
       <h3>自動字幕的辨識方式</h3>
       <div class="seg" role="group" aria-label="辨識方式">
         <button id="engLocal" aria-pressed="true">本機（免費）</button>
@@ -101,7 +149,9 @@
         <p class="hint">影片不會上傳，只有抽出來的聲音會送到這個服務。</p>
       </div>
 
-      <h3>字幕規則</h3>
+      </div>
+      <div class="sp" data-sub="rules">
+      <h3 style="margin-top:2px">自動字幕的排版規則</h3>
       <label for="maxLen">每行最多幾個字</label>
       <input type="number" id="maxLen" min="6" max="40" value="15">
       <label for="fillers">要刪掉的口頭語</label>
@@ -122,11 +172,20 @@
       <button class="btn sm" id="reflow">套用規則重新排版字幕</button>
       <p class="hint">會把自動產生的字幕依新規則重排，你手動改過的字會被覆蓋。</p>
 
-      <h3>字幕外觀</h3>
-      <div id="subStyleBox"></div>
+      </div>
+      <div class="sp" data-sub="fonts">
+      <div id="myFonts"></div>
+      <input type="file" id="fontFile" accept=".ttf,.otf,.woff,.woff2" hidden>
 
+      </div>
+      <div class="sp" data-sub="ui">
+      <h3>介面配色</h3>
+      <div class="seg" style="grid-template-columns:repeat(3,1fr)" id="themeSeg"><button data-t="dark">深色</button><button data-t="light">淺色</button><button data-t="auto">跟系統</button></div>
+      <h3>提醒</h3>
+      <label class="chk"><input type="checkbox" id="backupAskChk"> 匯出影片後，問我要不要下載剪接進度檔</label>
       <h3>關於</h3>
       <p class="hint">影片都在你的電腦上處理，不會上傳。字型使用 Google Fonts 的免費開源字型；影片處理使用開源的 Mediabunny（MPL-2.0）。</p>
+          </div>
     </section>
 
     <section class="tabpane" data-pane="props" hidden></section>
@@ -136,8 +195,18 @@
     <div class="viewer" id="viewer">
       <canvas id="screen" width="1920" height="1080"></canvas>
       <div class="empty-hint" id="emptyHint">
-        <strong>從「素材」加入影片開始剪接</strong>
-        <span>空白鍵播放 · S 切割 · Delete 刪除 · Ctrl+Z 復原</span>
+        <div id="emptyDesk" class="desk-only">
+          <svg class="i" aria-hidden="true"><use href="#i-film"/></svg><strong>從左上「素材」加入影片開始剪接</strong>
+          <span>空白鍵播放 · S 切割 · Delete 刪除 · Ctrl+Z 復原</span>
+        </div>
+        <div id="emptyNew" class="mob-only">
+          <button class="btn primary big" id="emptyAdd"><svg class="i" aria-hidden="true"><use href="#i-upload"/></svg>加入影片、音樂、照片</button>
+          <span>也可以直接把檔案拖進這個畫面<br>數 GB、數小時的影片也沒問題</span>
+        </div>
+        <div id="emptyHas" hidden>
+          <svg class="i" aria-hidden="true"><use href="#i-film"/></svg><strong>按素材上的「加到時間軸」開始剪接</strong>
+          <span>空白鍵播放 · S 切割 · Delete 刪除 · Ctrl+Z 復原</span>
+        </div>
       </div>
     </div>
   </section>
@@ -146,26 +215,35 @@
 </div>
 
 <div class="transport">
-  <button class="ibtn" id="toStart" title="回到開頭（Home）" aria-label="回到開頭">⏮</button>
-  <button class="ibtn play" id="playBtn" title="播放／暫停（空白鍵）" aria-label="播放">▶</button>
+  <button class="ibtn" id="toStart" title="回到開頭（Home）" aria-label="回到開頭"><svg class="i" aria-hidden="true"><use href="#i-start"/></svg></button>
+  <button class="ibtn play" id="playBtn" title="播放／暫停（空白鍵）" aria-label="播放"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
   <span class="tc"><span id="tcNow">0:00:00.00</span> / <span id="tcTotal">0:00:00.00</span></span>
   <span class="sep"></span>
-  <button class="btn sm" id="splitBtn" title="在播放頭切割（S）">✂ 切割</button>
-  <button class="btn sm" id="delBtn" title="刪除選取的片段（Delete）">刪除</button>
-  <button class="btn sm" id="silBtn" title="自動找出沒說話的地方剪掉">剪停頓</button>
-  <button class="btn sm" id="markBtn" title="在播放頭加章節標記（M）">⚑ 章節標記</button>
+  <button class="btn sm ghost" id="splitBtn" title="在播放頭切割（S）"><svg class="i" aria-hidden="true"><use href="#i-cut"/></svg>切割</button>
+  <button class="btn sm ghost" id="delBtn" title="刪除選取的片段（Delete）"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>刪除</button>
+  <button class="btn sm ghost" id="silBtn" title="自動找出沒說話的地方剪掉"><svg class="i" aria-hidden="true"><use href="#i-wave"/></svg>剪停頓</button>
+  <div class="mwrap">
+    <button class="btn sm" id="addMenuBtn" aria-haspopup="true" aria-expanded="false"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>加入<svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
+    <div class="menu up" id="addMenu" role="menu" hidden>
+      <button role="menuitem" id="addOvBtn"><b>疊字</b><small>浮在影片上的標題、名牌</small><kbd>X</kbd></button>
+      <button role="menuitem" id="addTitleBtn"><b>文字頁</b><small>片頭、片尾、章節標題卡</small><kbd>T</kbd></button>
+      <button role="menuitem" id="markBtn"><b>章節標記</b><small>標出 YouTube 章節的位置</small><kbd>M</kbd></button>
+      <button role="menuitem" id="addSubBtn"><b>一句字幕</b><small>在播放頭位置新增</small></button>
+      <button role="menuitem" id="addMediaBtn"><b>影片、音樂、照片…</b><small>加入新素材</small></button>
+    </div>
+  </div>
   <span class="grow"></span>
-  <button class="btn sm" id="fitBtn" title="整條時間軸縮到看得到全部">全部</button>
-  <label class="zoom">縮放<input type="range" id="zoom" min="0" max="1000" value="500" aria-label="時間軸縮放"></label>
+  <button class="btn sm ghost" id="fitBtn" title="整條時間軸縮到看得到全部"><svg class="i" aria-hidden="true"><use href="#i-fit"/></svg>全部</button>
+  <label class="zoom"><svg class="i" aria-hidden="true"><use href="#i-zoom"/></svg><input type="range" id="zoom" min="0" max="1000" value="500" aria-label="時間軸縮放"></label>
 </div>
 
 <div class="timeline" id="timeline">
   <div class="tl-heads">
     <div class="tl-head ruler-h"></div>
-    <div class="tl-head ov-h">文字</div>
-    <div class="tl-head">影片</div>
-    <div class="tl-head music-h">音樂</div>
-    <div class="tl-head subs-h">字幕</div>
+    <div class="tl-head ov-h"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg>文字</div>
+    <div class="tl-head"><svg class="i" aria-hidden="true"><use href="#i-film"/></svg>影片</div>
+    <div class="tl-head music-h"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg>音樂</div>
+    <div class="tl-head subs-h"><svg class="i" aria-hidden="true"><use href="#i-cc"/></svg>字幕</div>
   </div>
   <div class="tl-scroll" id="tlScroll">
     <div class="tl-inner" id="tlInner">
@@ -226,6 +304,11 @@
       <div class="bar"><i id="exBar"></i></div>
       <p class="hint" id="exStatus"></p>
     </div>
+    <div id="exBackup" class="notice" hidden>
+      <b>要順便下載這個專案的「剪接進度檔」嗎？</b>
+      <p class="hint" style="margin:4px 0 8px">影片已經做好了，但之後想改字幕、換電腦接著剪，需要這個進度檔。檔案很小（不含影片）。</p>
+      <div class="row wrap"><button type="button" class="btn sm primary" id="exBackupYes">下載剪接進度檔</button><button type="button" class="btn sm" id="exBackupNo">這次不用</button><label class="chk" style="margin:0 0 0 auto"><input type="checkbox" id="exBackupNever"> 以後不要再問</label></div>
+    </div>
     <div class="row end">
       <button type="button" class="btn" id="exCancel">取消</button>
       <button type="button" class="btn primary" id="exGo">開始匯出</button>
@@ -235,9 +318,12 @@
 
 <dialog id="projDlg" class="dlg" style="width:min(640px,94vw)">
   <h2>我的專案</h2>
-  <div class="row wrap"><button type="button" class="btn primary" id="pjNew">＋ 新專案</button><button type="button" class="btn" id="pjImport">匯入專案檔</button><input type="file" id="pjFile" accept=".json,application/json" hidden></div>
+  <div class="cloudbox" id="cloudBox"></div>
+  <h3>這台電腦上的專案</h3>
+  <div class="row wrap"><button type="button" class="btn primary" id="pjNew">＋ 新專案</button><button type="button" class="btn" id="pjImport">打開剪接進度檔…</button><input type="file" id="pjFile" accept=".json,application/json" hidden></div>
   <ul id="pjList" class="pjlist"></ul>
-  <p class="hint">專案自動存在這台電腦的瀏覽器裡。要備份或帶到另一台電腦：按「匯出」存成專案檔，到另一台電腦按「匯入專案檔」，再到「素材」重新選一次影片檔就好（影片本身很大，不會包在專案檔裡）。</p>
+  <p class="hint">專案會自動存在這台電腦的瀏覽器裡。要留一份備份，或換到另一台電腦接著剪：</p>
+  <ol class="hint steps"><li>按專案旁的「下載進度檔」，會得到一個 <code>.qcut.json</code> 檔</li><li>把這個檔和影片檔一起帶到另一台電腦（隨身碟、雲端硬碟都可以）</li><li>在那台電腦打開 Q Cut 網址 →「我的專案」→「打開剪接進度檔」</li><li>到「素材」按「選擇影片檔」，重新選一次影片就好</li></ol>
   <div class="row end"><button type="button" class="btn" id="pjClose">關閉</button></div>
 </dialog>
 
@@ -294,6 +380,12 @@
   <p id="silInfo" style="font-size:15px;margin:14px 0 4px"></p>
   <p class="hint">剪完不滿意可以按「復原」。</p>
   <div class="row end"><button type="button" class="btn" id="silNo">取消</button><button type="button" class="btn primary" id="silGo">剪掉停頓</button></div>
+</dialog>
+
+<dialog id="askTextDlg" class="dlg" style="width:min(420px,92vw)">
+  <p id="askTextMsg" style="margin:0 0 10px"></p>
+  <input id="askTextIn" maxlength="30">
+  <div class="row end" style="margin-top:14px"><button type="button" class="btn" id="askTextNo">取消</button><button type="button" class="btn primary" id="askTextOk">儲存</button></div>
 </dialog>
 
 <dialog id="askDlg" class="dlg" style="width:min(420px,92vw)">

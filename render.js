@@ -23,21 +23,96 @@ export async function ensureFonts(list) {
 }
 
 /* ---------- 調色 ---------- */
-export const COLOR0 = { bright: 0, contrast: 0, sat: 0, temp: 0 };
+export const COLOR0 = { bright: 0, contrast: 0, shadows: 0, highlights: 0, sat: 0, vib: 0, temp: 0, tint: 0, hue: 0, fade: 0, sharp: 0, vignette: 0 };
+const C = o => ({ ...COLOR0, ...o });
 export const COLOR_PRESETS = [
-  ['原色', { bright: 0, contrast: 0, sat: 0, temp: 0 }],
-  ['明亮', { bright: 12, contrast: 6, sat: 8, temp: 0 }],
-  ['暖色', { bright: 4, contrast: 4, sat: 6, temp: 35 }],
-  ['冷色', { bright: 2, contrast: 6, sat: -4, temp: -35 }],
-  ['鮮豔', { bright: 2, contrast: 12, sat: 35, temp: 0 }],
-  ['柔和', { bright: 8, contrast: -18, sat: -12, temp: 10 }],
-  ['復古', { bright: 4, contrast: -10, sat: -35, temp: 40 }],
-  ['黑白', { bright: 0, contrast: 15, sat: -100, temp: 0 }],
+  ['原色', C({})],
+  ['明亮', C({ bright: 10, contrast: 6, shadows: 15, vib: 15 })],
+  ['暖色', C({ bright: 4, contrast: 4, sat: 6, temp: 35 })],
+  ['冷色', C({ bright: 2, contrast: 6, sat: -4, temp: -35 })],
+  ['鮮豔', C({ contrast: 12, sat: 20, vib: 30, sharp: 20 })],
+  ['柔和', C({ bright: 6, contrast: -18, highlights: -20, sat: -10, temp: 8 })],
+  ['日系', C({ bright: 12, contrast: -12, shadows: 30, sat: -18, temp: -8, tint: 6, fade: 25 })],
+  ['電影感', C({ contrast: 18, shadows: -10, highlights: -25, sat: -12, temp: 10, tint: -6, vignette: 35 })],
+  ['復古', C({ bright: 4, contrast: -10, sat: -35, temp: 40, fade: 35, vignette: 25 })],
+  ['底片', C({ contrast: 8, shadows: 10, sat: -8, temp: 12, tint: 8, fade: 30, vignette: 20 })],
+  ['美食', C({ bright: 6, contrast: 10, sat: 12, vib: 25, temp: 18, sharp: 25 })],
+  ['人像', C({ bright: 6, contrast: -6, shadows: 15, highlights: -10, vib: 10, temp: 8, sharp: -10 })],
+  ['黑白', C({ contrast: 15, sat: -100 })],
+  ['高反差黑白', C({ contrast: 40, shadows: -20, highlights: 15, sat: -100, sharp: 30, vignette: 30 })],
 ];
-export const hasColor = c => !!(c && (c.bright || c.contrast || c.sat || c.temp));
+export const COLOR_SLIDERS = [
+  ['光線', [['bright', '亮度', -60, 60], ['contrast', '對比', -60, 60], ['shadows', '陰影（暗部）', -100, 100], ['highlights', '亮部', -100, 100]]],
+  ['顏色', [['sat', '飽和度', -100, 100], ['vib', '自然飽和度', -100, 100], ['temp', '色溫（冷 ↔ 暖）', -100, 100], ['tint', '色調（綠 ↔ 洋紅）', -100, 100], ['hue', '色相', -180, 180]]],
+  ['效果', [['fade', '褪色（底片感）', 0, 100], ['sharp', '銳利度', -100, 100], ['vignette', '暗角', 0, 100]]],
+];
+export const hasColor = c => !!(c && Object.keys(COLOR0).some(k => c[k]));
 export function colorFilter(c) {
   if (!hasColor(c)) return 'none';
-  return `brightness(${1 + c.bright / 100}) contrast(${1 + c.contrast / 100}) saturate(${Math.max(0, 1 + c.sat / 100)})`;
+  return `brightness(${1 + (c.bright || 0) / 100}) contrast(${1 + (c.contrast || 0) / 100}) saturate(${Math.max(0, 1 + (c.sat || 0) / 100)})${c.hue ? ` hue-rotate(${c.hue}deg)` : ''}`;
+}
+/* 用顯示卡（WebGL）調色：陰影、亮部、色調…一般畫布做不到的都在這裡 */
+let GL = null;
+const VS = 'attribute vec2 p;varying vec2 v;void main(){v=vec2((p.x+1.)*.5,(1.-p.y)*.5);gl_Position=vec4(p,0.,1.);}';
+const FS = `precision mediump float;varying vec2 v;uniform sampler2D t;uniform vec2 px;
+uniform float br,co,sh,hl,sa,vi,te,ti,hu,fa,sp;
+void main(){
+  vec3 c=texture2D(t,v).rgb;
+  if(sp!=0.){vec3 b=(texture2D(t,v+vec2(px.x,0.)).rgb+texture2D(t,v-vec2(px.x,0.)).rgb+texture2D(t,v+vec2(0.,px.y)).rgb+texture2D(t,v-vec2(0.,px.y)).rgb)*.25;c=c+(c-b)*sp;}
+  c*=1.+br;
+  c*=vec3(1.+te*.12,1.-ti*.08,1.-te*.12);
+  float l=dot(c,vec3(.2126,.7152,.0722));
+  float ws=1.-smoothstep(0.,.55,l),wh=smoothstep(.45,1.,l);
+  c+=c*sh*ws*.9+sh*ws*.06;
+  c+=hl*wh*.35;
+  c=(c-.5)*(1.+co)+.5;
+  l=dot(c,vec3(.2126,.7152,.0722));
+  c=mix(vec3(l),c,1.+sa);
+  float mx=max(c.r,max(c.g,c.b)),mn=min(c.r,min(c.g,c.b));
+  c=mix(vec3(l),c,1.+vi*(1.-clamp(mx-mn,0.,1.)));
+  if(hu!=0.){float cs=cos(hu),sn=sin(hu);vec3 k=vec3(.57735);c=c*cs+cross(k,c)*sn+k*dot(k,c)*(1.-cs);}
+  c=c*(1.-fa*.22)+fa*.1;
+  gl_FragColor=vec4(clamp(c,0.,1.),1.);
+}`;
+function grader() {
+  if (GL !== null) return GL;
+  try {
+    const cv = document.createElement('canvas'), gl = cv.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true, antialias: false });
+    if (!gl) return (GL = false);
+    const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+    const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error('link');
+    gl.useProgram(pr);
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const u = {}; for (const k of ['px', 'br', 'co', 'sh', 'hl', 'sa', 'vi', 'te', 'ti', 'hu', 'fa', 'sp']) u[k] = gl.getUniformLocation(pr, k);
+    return (GL = { cv, gl, u });
+  } catch (e) { console.warn('WebGL 調色無法使用，改用簡易調色', e); return (GL = false); }
+}
+/** 回傳調好色的畫布（尺寸最多 maxW×maxH），不能用時回傳 null */
+function gradeSource(src, sw, sh, c, maxW, maxH) {
+  const g = grader(); if (!g) return null;
+  const s = Math.min(1, maxW / sw, maxH / sh), w = Math.max(2, Math.round(sw * s)), h = Math.max(2, Math.round(sh * s));
+  const { gl, cv, u } = g;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  gl.viewport(0, 0, w, h);
+  try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); } catch (e) { return null; }
+  const f = k => (c[k] || 0) / 100;
+  gl.uniform2f(u.px, 1 / w, 1 / h);
+  gl.uniform1f(u.br, f('bright')); gl.uniform1f(u.co, f('contrast')); gl.uniform1f(u.sh, f('shadows')); gl.uniform1f(u.hl, f('highlights'));
+  gl.uniform1f(u.sa, f('sat')); gl.uniform1f(u.vi, f('vib')); gl.uniform1f(u.te, f('temp')); gl.uniform1f(u.ti, f('tint'));
+  gl.uniform1f(u.hu, (c.hue || 0) * Math.PI / 180); gl.uniform1f(u.fa, f('fade')); gl.uniform1f(u.sp, f('sharp') * 1.5);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  return cv;
+}
+function vignette(ctx, W, H, amt) {
+  if (!amt) return;
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.hypot(W, H) / 2);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, amt / 100 * 0.85)})`);
+  ctx.save(); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore();
 }
 
 /* ---------- 畫面調整：縮放、移動、旋轉、填滿方式 ---------- */
@@ -72,20 +147,24 @@ export function drawVisual(ctx, src, sw, sh, W, H, it, tl, dur) {
     ctx.filter = (filt !== 'none' ? filt + ' ' : '') + 'brightness(0.6)';
     ctx.drawImage(blurC, -W * 0.05, -H * 0.05, W * 1.1, H * 1.1); ctx.restore();
   }
-  const k = base * z;
+  const k = base * z, c = it.color;
+  const graded = hasColor(c) ? gradeSource(src, sw, sh, c, Math.max(2, sw * k), Math.max(2, sh * k)) : null;
   ctx.save();
   ctx.translate(W / 2 + px * W / 2, H / 2 + py * H / 2);
   ctx.rotate(rot * Math.PI / 180);
   if (tf.flip) ctx.scale(-1, 1);
-  if (filt !== 'none') ctx.filter = filt;
-  ctx.drawImage(src, -sw * k / 2, -sh * k / 2, sw * k, sh * k);
-  ctx.filter = 'none';
-  const c = it.color;
-  if (c && c.temp) {
-    ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = Math.min(1, Math.abs(c.temp) / 100) * 0.7;
-    ctx.fillStyle = c.temp > 0 ? '#ff8a1e' : '#2a7dff'; ctx.fillRect(-sw * k / 2, -sh * k / 2, sw * k, sh * k);
+  if (graded) ctx.drawImage(graded, -sw * k / 2, -sh * k / 2, sw * k, sh * k);
+  else {
+    if (filt !== 'none') ctx.filter = filt;
+    ctx.drawImage(src, -sw * k / 2, -sh * k / 2, sw * k, sh * k);
+    ctx.filter = 'none';
+    if (c && c.temp) {
+      ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = Math.min(1, Math.abs(c.temp) / 100) * 0.7;
+      ctx.fillStyle = c.temp > 0 ? '#ff8a1e' : '#2a7dff'; ctx.fillRect(-sw * k / 2, -sh * k / 2, sw * k, sh * k);
+    }
   }
   ctx.restore();
+  if (c && c.vignette) vignette(ctx, W, H, c.vignette);
 }
 export function drawFit(ctx, src, sw, sh, W, H) {
   if (!sw || !sh) return;
