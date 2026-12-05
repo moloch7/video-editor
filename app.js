@@ -4,6 +4,7 @@ import { FONTS, fontCss, drawVisual, drawTitle, drawSubtitle, ensureFonts, COLOR
 import { analyzeAudio, toB64, fromB64, ENV_RATE, autoThreshold, speechRanges, waveformImage } from './analyze.js';
 import { exportVideo, codecSupported, aacSupported } from './export.js';
 import * as Cloud from './cloud.js';
+import * as NLE from './nle.js';
 
 const F = window.SRTFMT;
 const $ = id => document.getElementById(id);
@@ -157,6 +158,7 @@ async function saveNow() {
   const e = { id: P.id, name: P.name, updated: Date.now(), backup: P.lastBackup || 0, dur: total, clips: P.main.length, poster: (P.assets.find(a => a.poster) || {}).poster || '' };
   const i = list.findIndex(x => x.id === P.id); if (i >= 0) list[i] = e; else list.unshift(e);
   await DB.put('projList', list); await DB.put('currentProj', P.id);
+  autoVersion(data);
   $('saveState').textContent = '已自動儲存';
   if (cloudDirty) scheduleCloud();
 }
@@ -1691,7 +1693,11 @@ async function download(name, blob) {
   const dl = window.claude && window.claude.use ? await window.claude.use('downloads').catch(() => null) : null;
   if (dl) {
     try { await dl.save({ filename: /\.srt$/i.test(name) ? name + '.txt' : name, data: blob }); return true; }
-    catch (e) { if (e && e.code !== 'declined') toast('無法下載：' + ((e && (e.message || e.code)) || e)); return false; }
+    catch (e) {
+      if (e && e.code === 'declined') return false;
+      if (/\.(xml|fcpxml)$/i.test(name)) { try { await dl.save({ filename: name + '.txt', data: blob }); toast('預覽版只能存成 .txt，下載後把檔名最後的 .txt 刪掉就好', 4500); return true; } catch (e2) {} }
+      toast('無法下載：' + ((e && (e.message || e.code)) || e)); return false;
+    }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true;
 }
@@ -2095,7 +2101,7 @@ async function deleteProject(id) {
   if (!await ask('刪除專案「' + ((e && e.name) || '') + '」？\n時間軸、字幕都會刪掉，沒辦法復原。（原始影片檔不會被刪）', '刪除')) return;
   const data = id === P.id ? serialize() : await DB.get('proj:' + id);
   if (data) for (const a of data.assets || []) DB.del('h:' + a.id);
-  await DB.del('proj:' + id);
+  await DB.del('proj:' + id); await DB.del('vers:' + id);
   const rest = list.filter(x => x.id !== id); await DB.put('projList', rest);
   if (id === P.id) {
     const carry = teardown();
@@ -2121,12 +2127,17 @@ async function importProjectFile(file) {
   let obj; try { obj = JSON.parse(await file.text()); } catch (e) { return toast('這不是 Q Cut 的剪接進度檔'); }
   const data = obj && (obj.app === 'Q Cut' || obj.app === '剪接高手') && obj.project;
   if (!data || !Array.isArray(data.main)) return toast('這不是 Q Cut 的剪接進度檔');
-  data.id = uid();
+  return importData(data);
+}
+async function importData(data, extra) {
+  data.id = uid(); delete data.packNames;
   const list = (await DB.get('projList')) || [];
   if (list.some(x => x.name === data.name)) data.name += '（匯入）';
-  await saveNow(); const carry = teardown(); await openProject(data, carry); await saveNow();
+  await saveNow(); const carry = teardown();
+  if (extra) for (const [k, v] of extra) carry.set(k, v);
+  await openProject(data, carry); await saveNow();
   $('projDlg').close(); switchTab('media');
-  toast(missingAssets().length ? '已打開剪接進度。請在「素材」按「選擇影片檔」，重新選一次這些影片' : '已打開剪接進度', 5000);
+  toast(missingAssets().length ? '已打開剪接進度。請在「素材」按「選擇影片檔」，重新選一次這些影片' : '已打開剪接進度' + (extra ? '，影片都接上了' : ''), 5000);
 }
 const fmtWhen = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
 async function renderProjects() {
@@ -2137,8 +2148,8 @@ async function renderProjects() {
       <div><div class="nm">${esc(e.name || '未命名專案')}${e.id === P.id ? '<span class="badge">目前</span>' : ''}</div>
       <div class="meta">${e.dur ? fmtDur(e.dur) + ' · ' : ''}${e.clips || 0} 段 · 最後修改 ${e.updated ? fmtWhen(e.updated) : ''}</div>
       <div class="meta">${e.backup ? '進度檔：' + fmtWhen(e.backup) + (e.updated - e.backup > 60000 ? '（之後又改過）' : '') : '還沒下載過進度檔'}</div></div>
-      <div class="acts"><button class="btn sm primary" data-a="open">${e.id === P.id ? '繼續剪' : '開啟'}</button><button class="btn sm" data-a="dup">複製</button><button class="btn sm" data-a="exp">下載進度檔</button><button class="btn sm danger" data-a="del">刪除</button></div>`;
-    li.querySelectorAll('button').forEach(b => b.onclick = () => ({ open: switchProject, dup: duplicateProject, exp: exportProjectFile, del: deleteProject })[b.dataset.a](e.id));
+      <div class="acts"><button class="btn sm primary" data-a="open">${e.id === P.id ? '繼續剪' : '開啟'}</button><button class="btn sm" data-a="dup">複製</button><button class="btn sm" data-a="exp">下載進度檔</button><button class="btn sm" data-a="ver">舊版本</button><button class="btn sm danger" data-a="del">刪除</button></div>`;
+    li.querySelectorAll('button').forEach(b => b.onclick = () => ({ open: switchProject, dup: duplicateProject, exp: exportProjectFile, ver: openVersions, del: deleteProject })[b.dataset.a](e.id));
     ul.append(li);
   }
   if (!list.length) ul.innerHTML = '<li class="hint">還沒有專案</li>';
@@ -2188,6 +2199,7 @@ async function openCloudProject(f, loc) {
     toast('從雲端讀取中…');
     const obj = await Cloud.downloadProject(f.fileId), data = obj && obj.project;
     if (!data || !Array.isArray(data.main)) return toast('雲端上的檔案讀不出來');
+    if (loc) { const old = loc.id === P.id ? serialize() : await DB.get('proj:' + loc.id); if (old) await saveVersion(old, '被雲端版本取代前'); }
     await saveNow(); await flushCloud(); const carry = teardown(); await openProject(data, carry); cloudDirty = false; await saveNow();
     $('projDlg').close(); switchTab('media');
     toast(missingAssets().length ? '已打開雲端的專案。請在「素材」按「選擇影片檔」，重新選一次這些影片' : '已打開雲端的專案', 5000);
@@ -2198,6 +2210,177 @@ $('projBtn').onclick = openProjects;
 $('pjNew').onclick = createProject;
 $('pjImport').onclick = () => $('pjFile').click();
 $('pjFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importProjectFile(f); };
+
+/* =========================================================
+   舊版本（每 10 分鐘自動留一份，只存在這台電腦）
+   ========================================================= */
+const VER_KEEP = 30, VER_GAP = 10 * 60 * 1000;
+const verLast = new Map();
+const verSig = d => { const j = JSON.stringify(d, (k, v) => k === 'updated' || k === 'lastBackup' || k === 'raw' || k === 'poster' ? undefined : v); let h = 5381; for (let i = 0; i < j.length; i++) h = (h * 33 + j.charCodeAt(i)) | 0; return h + ':' + j.length; };
+const verDur = d => (d.main || []).reduce((t, it) => t + (it.type === 'clip' ? (it.out - it.in) / (it.speed || 1) : it.dur || 0), 0);
+async function saveVersion(data, why) {
+  if (!data || !data.id || !(data.main || []).length) return;
+  const k = 'vers:' + data.id, list = (await DB.get(k)) || [], sig = verSig(data);
+  if (list[0] && list[0].sig === sig) return;
+  const copy = JSON.parse(JSON.stringify(data, (kk, v) => kk === 'raw' ? undefined : v));
+  list.unshift({ t: Date.now(), why: why || '', sig, dur: verDur(data), clips: data.main.length, data: copy });
+  if (list.length > VER_KEEP) list.length = VER_KEEP;
+  await DB.put(k, list); verLast.set(data.id, Date.now());
+}
+async function autoVersion(data) {
+  try {
+    if (!verLast.has(data.id)) { const l = (await DB.get('vers:' + data.id)) || []; verLast.set(data.id, l[0] ? l[0].t : 0); }
+    if (Date.now() - verLast.get(data.id) >= VER_GAP) await saveVersion(data, '自動');
+  } catch (e) { console.warn(e); }
+}
+async function openVersions(id) {
+  id = id || P.id;
+  if (id === P.id) await saveNow();
+  const list = (await DB.get('vers:' + id)) || [];
+  const pl = (await DB.get('projList')) || [], e = pl.find(x => x.id === id) || {};
+  $('verTitle').textContent = '舊版本：' + (e.name || P.name || '未命名專案');
+  const ul = $('verList'); ul.textContent = '';
+  if (!list.length) ul.innerHTML = '<li class="hint" style="display:block">還沒有舊版本。剪接 10 分鐘後就會自動留第一份。</li>';
+  list.forEach((v, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<div class="nm">${fmtWhen(v.t)}${v.why && v.why !== '自動' ? ` <span class="badge">${esc(v.why)}</span>` : ''}</div><div class="meta">${fmtDur(v.dur || 0)} · ${v.clips || 0} 段</div>
+      <div class="acts"><button class="btn sm primary" data-a="back">還原</button><button class="btn sm" data-a="copy">另存新專案</button></div>`;
+    li.querySelector('[data-a=back]').onclick = () => restoreVersion(id, list[i]);
+    li.querySelector('[data-a=copy]').onclick = () => versionAsNew(list[i]);
+    ul.append(li);
+  });
+  if (!$('verDlg').open) $('verDlg').showModal();
+}
+async function restoreVersion(id, v) {
+  if (!await ask('把專案還原成 ' + fmtWhen(v.t) + ' 的樣子？\n現在的樣子會先存成一份舊版本，之後還可以換回來。', '還原')) return;
+  const cur = id === P.id ? serialize() : await DB.get('proj:' + id);
+  if (cur) await saveVersion(cur, '還原前');
+  const data = JSON.parse(JSON.stringify(v.data)); data.id = id;
+  if (cur && cur.name) data.name = cur.name; // 專案名稱跟著現在的，不要被舊版本改回去
+  if (cur) for (const a of data.assets || []) { const o = (cur.assets || []).find(x => x.id === a.id); if (o && o.raw) a.raw = o.raw; }
+  $('verDlg').close();
+  if (id === P.id) { await flushCloud(); const carry = teardown(); await openProject(data, carry); await saveNow(); }
+  else { await DB.put('proj:' + id, data); await switchProject(id); }
+  $('projDlg').open && $('projDlg').close();
+  toast('已還原成 ' + fmtWhen(v.t) + ' 的版本');
+}
+async function versionAsNew(v) {
+  const data = JSON.parse(JSON.stringify(v.data));
+  data.name = (data.name || '專案') + '（' + fmtWhen(v.t).slice(5) + ' 版）';
+  $('verDlg').close(); await importData(data);
+}
+$('verBtn').onclick = () => openVersions();
+$('verClose').onclick = () => $('verDlg').close();
+
+/* =========================================================
+   匯出給其他剪接軟體（XML）
+   ========================================================= */
+let nleTarget = 'fcp7';
+const packNameMap = () => { const used = new Set(), m = new Map(); for (const a of P.assets) { let n = a.name, i = 2; while (used.has(n.toLowerCase())) { const dot = a.name.lastIndexOf('.'); n = dot > 0 ? a.name.slice(0, dot) + '_' + i + a.name.slice(dot) : a.name + '_' + i; i++; } used.add(n.toLowerCase()); m.set(a.id, n); } return m; };
+function nleTimeline(names) {
+  layout();
+  return NLE.flatten(P, { itemDur, sp, transOf: itemTrans, markers: tlMarkers(), fileName: a => (names && names.get(a.id)) || a.name });
+}
+function nleFiles(T, which) {
+  const [W, H] = dims(), nm = P.name || '未命名專案', base = safeName(nm), out = [];
+  if (which.includes('fcp7')) out.push([base + '_Premiere-DaVinci.xml', NLE.toFCP7(nm, W, H, T)]);
+  if (which.includes('fcpx')) out.push([base + '_FinalCut.fcpxml', NLE.toFCPXML(nm, W, H, T)]);
+  return out;
+}
+function openNle() {
+  if (!P.main.length) return toast('時間軸上還沒有東西');
+  const T = nleTimeline(), lines = NLE.reportLines(T.rep);
+  $('nleReport').innerHTML = `<div class="head"><b>會帶過去</b></div><p class="hint" style="margin:2px 0 8px">片段順序和剪接點、音量、背景音樂、轉場（變成交叉溶接）、標記和章節</p>` +
+    (lines.length ? `<div class="head"><b>帶不過去／要注意</b></div><ul class="hint steps" style="margin:2px 0 0">${lines.map(l => '<li>' + esc(l) + '</li>').join('')}</ul>` : '');
+  $('nleSrt').closest('label').hidden = !tlSubs().length;
+  $('nleDlg').showModal();
+}
+$('nleTarget').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; nleTarget = b.dataset.k; $('nleTarget').querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', c === b)); };
+$('nleBtn').onclick = openNle;
+$('nleClose').onclick = () => $('nleDlg').close();
+$('nleGo').onclick = async () => {
+  const T = nleTimeline();
+  for (const [n, txt] of nleFiles(T, [nleTarget])) if (!await download(n, new Blob([txt], { type: 'application/xml' }))) return;
+  if ($('nleSrt').checked && tlSubs().length) await download(safeName(P.name) + '.srt', new Blob([srtText()], { type: 'text/plain;charset=utf-8' }));
+  $('nleDlg').close(); toast('已下載。在那個軟體用「匯入」打開，再把影片指到原本的資料夾', 4500);
+};
+
+/* =========================================================
+   打包專案（含影片）／打開打包資料夾
+   ========================================================= */
+const canPack = () => typeof window.showDirectoryPicker === 'function';
+let packBusy = false, packAbort = false;
+function openPack() {
+  if (!canPack()) return toast('打包要用電腦版的 Chrome 或 Edge（手機和 Safari 不支援選資料夾）', 4500);
+  if (!P.assets.length) return toast('這個專案還沒有素材');
+  const miss = missingAssets(), size = P.assets.filter(a => files.has(a.id)).reduce((t, a) => t + (a.size || 0), 0);
+  $('packInfo').innerHTML = `會複製 ${P.assets.length - miss.length} 個檔案，共約 <b>${fmtSize(size)}</b>，請確認存放的位置（例如隨身碟）空間夠。` + (miss.length ? `<br><b>注意：</b>有 ${miss.length} 個素材還沒連結（${esc(miss.map(a => a.name).slice(0, 3).join('、'))}${miss.length > 3 ? '…' : ''}），不會被複製進去。可以先到「素材」重新選檔再打包。` : '');
+  $('packProg').hidden = true; $('packState').textContent = ''; $('packGo').disabled = false; $('packClose').textContent = '取消';
+  $('packDlg').showModal();
+}
+async function writeText(dir, name, text) { const h = await dir.getFileHandle(name, { create: true }); const w = await h.createWritable(); await w.write(new Blob([text])); await w.close(); }
+async function doPack() {
+  let root; try { root = await window.showDirectoryPicker({ id: 'qcut-pack', mode: 'readwrite' }); } catch (e) { return; }
+  packBusy = true; packAbort = false; $('packGo').disabled = true; $('packClose').textContent = '停止';
+  const base = safeName(P.name || '未命名專案');
+  try {
+    let folderName = base + '_Q Cut打包', n = 2;
+    while (true) { try { await root.getDirectoryHandle(folderName); folderName = base + '_Q Cut打包_' + n++; } catch (e) { break; } }
+    const dir = await root.getDirectoryHandle(folderName, { create: true }), media = await dir.getDirectoryHandle('素材', { create: true });
+    const names = packNameMap(), todo = P.assets.filter(a => files.has(a.id));
+    const totalB = todo.reduce((t, a) => t + (files.get(a.id).size || 0), 0) || 1; let done = 0;
+    $('packProg').hidden = false;
+    for (const a of todo) {
+      if (packAbort) throw new Error('已停止');
+      const f = files.get(a.id); $('packState').textContent = '複製中：' + names.get(a.id);
+      const h = await media.getFileHandle(names.get(a.id), { create: true }), w = await h.createWritable();
+      const rd = f.stream().getReader();
+      try {
+        while (true) { const { value, done: end } = await rd.read(); if (end) break; if (packAbort) { await w.abort(); throw new Error('已停止'); } await w.write(value); done += value.byteLength; $('packBar').style.width = (done / totalB * 100).toFixed(1) + '%'; }
+        await w.close();
+      } catch (e) { try { await w.abort(); } catch (e2) {} throw e; }
+    }
+    $('packState').textContent = '寫入剪接進度和 XML…';
+    const data = serialize(); data.packNames = Object.fromEntries(names);
+    await writeText(dir, base + '.qcut.json', JSON.stringify({ app: 'Q Cut', version: 1, exported: new Date().toISOString(), packed: true, project: data }));
+    if (P.main.length) for (const [fn, txt] of nleFiles(nleTimeline(names), ['fcp7', 'fcpx'])) await writeText(dir, fn, txt);
+    if (tlSubs().length) await writeText(dir, base + '.srt', srtText());
+    await writeText(dir, '說明.txt', [
+      '這是 Q Cut 打包的專案「' + (P.name || '') + '」，' + fmtWhen(Date.now()) + ' 打包。', '',
+      '用 Q Cut 接著剪：打開 https://moloch7.github.io/video-editor/ →「我的專案」→「打開打包資料夾」→ 選這個資料夾。影片會自動接上。', '',
+      '用其他剪接軟體：',
+      '・Premiere Pro：檔案 → 匯入 → 選 _Premiere-DaVinci.xml',
+      '・DaVinci Resolve：檔案 → 匯入 → 時間軸 → 選 _Premiere-DaVinci.xml',
+      '・Final Cut Pro：檔案 → 匯入 → XML → 選 _FinalCut.fcpxml',
+      '軟體問影片在哪時，指到這裡的「素材」資料夾。字幕請另外匯入 .srt。', '',
+      '調色、文字頁、疊字、Logo 是 Q Cut 自己的效果，其他軟體不會出現。'].join('\r\n'));
+    P.lastBackup = Date.now(); scheduleSave();
+    $('packBar').style.width = '100%'; $('packState').textContent = '完成！資料夾名稱：' + folderName;
+    $('packClose').textContent = '關閉'; toast('打包完成：' + folderName, 4000);
+  } catch (e) {
+    $('packState').textContent = (e.message === '已停止' ? '已停止，資料夾裡的檔案可能不完整，可以刪掉重來' : '打包失敗：' + (e.message || e)); $('packGo').disabled = false; $('packClose').textContent = '關閉';
+  } finally { packBusy = false; }
+}
+$('packBtn').onclick = openPack;
+$('packGo').onclick = doPack;
+$('packClose').onclick = () => { if (packBusy) { packAbort = true; return; } $('packDlg').close(); };
+$('pjPackOpen').hidden = !canPack();
+$('pjPackOpen').onclick = async () => {
+  let dir; try { dir = await window.showDirectoryPicker({ id: 'qcut-pack', mode: 'read' }); } catch (e) { return; }
+  try {
+    let jf = null; for await (const [n, h] of dir.entries()) if (h.kind === 'file' && /\.qcut\.json$/i.test(n)) { jf = h; break; }
+    if (!jf) return toast('這個資料夾裡找不到 .qcut.json，請選 Q Cut 打包出來的那個資料夾', 4500);
+    const obj = JSON.parse(await (await jf.getFile()).text()), data = obj && (obj.app === 'Q Cut' || obj.app === '剪接高手') && obj.project;
+    if (!data || !Array.isArray(data.main)) return toast('這不是 Q Cut 的剪接進度檔');
+    let media = null; try { media = await dir.getDirectoryHandle('素材'); } catch (e) {}
+    const extra = new Map(), pn = data.packNames || {};
+    if (media) for (const a of data.assets || []) {
+      try { const h = await media.getFileHandle(pn[a.id] || a.name); const f = await h.getFile(); if (f.size === a.size) extra.set(a.name + '|' + a.size, [f, h]); } catch (e) {}
+    }
+    await importData(data, extra.size ? extra : null);
+  } catch (e) { toast('讀不出來：' + (e.message || e), 4500); }
+};
+
 $('pjClose').onclick = () => $('projDlg').close();
 
 /* =========================================================

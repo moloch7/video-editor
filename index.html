@@ -64,8 +64,11 @@
         <button role="menuitem" id="coverBtn"><b>擷取封面…</b><small>用目前畫面做 YouTube 縮圖、IG 封面</small></button>
         <button role="menuitem" id="chapBtn"><b>YouTube 章節時間碼…</b><small>複製貼到影片說明欄</small></button>
         <button role="menuitem" id="srtMenuBtn"><b>下載 SRT 字幕</b><small>上傳 YouTube 用</small></button>
+        <button role="menuitem" id="nleBtn"><b>匯出給其他剪接軟體…</b><small>Premiere、DaVinci、Final Cut 讀得懂的 XML</small></button>
         <hr>
         <button role="menuitem" id="backupBtn"><b>下載剪接進度檔</b><small id="backupWhen">存下剪到一半的進度，換電腦也能接著剪</small></button>
+        <button role="menuitem" id="packBtn"><b>打包專案（含影片）…</b><small>進度檔、影片、XML 一起放進一個資料夾</small></button>
+        <button role="menuitem" id="verBtn"><b>舊版本…</b><small>每 10 分鐘自動留一份，剪壞了可以還原</small></button>
       </div>
     </div>
   </div>
@@ -320,10 +323,10 @@
   <h2>我的專案</h2>
   <div class="cloudbox" id="cloudBox"></div>
   <h3>這台電腦上的專案</h3>
-  <div class="row wrap"><button type="button" class="btn primary" id="pjNew">＋ 新專案</button><button type="button" class="btn" id="pjImport">打開剪接進度檔…</button><input type="file" id="pjFile" accept=".json,application/json" hidden></div>
+  <div class="row wrap"><button type="button" class="btn primary" id="pjNew">＋ 新專案</button><button type="button" class="btn" id="pjImport">打開剪接進度檔…</button><button type="button" class="btn" id="pjPackOpen">打開打包資料夾…</button><input type="file" id="pjFile" accept=".json,application/json" hidden></div>
   <ul id="pjList" class="pjlist"></ul>
   <p class="hint">專案會自動存在這台電腦的瀏覽器裡。要留一份備份，或換到另一台電腦接著剪：</p>
-  <ol class="hint steps"><li>按專案旁的「下載進度檔」，會得到一個 <code>.qcut.json</code> 檔</li><li>把這個檔和影片檔一起帶到另一台電腦（隨身碟、雲端硬碟都可以）</li><li>在那台電腦打開 Q Cut 網址 →「我的專案」→「打開剪接進度檔」</li><li>到「素材」按「選擇影片檔」，重新選一次影片就好</li></ol>
+  <ol class="hint steps"><li><b>最省事：</b>「輸出」→「打包專案（含影片）」，把整個資料夾複製到隨身碟，在另一台電腦按「打開打包資料夾」，影片會自動接上</li><li><b>只帶進度：</b>按專案旁的「下載進度檔」（<code>.qcut.json</code>），到另一台電腦按「打開剪接進度檔」，再到「素材」重新選一次影片</li><li>每個專案每 10 分鐘會自動留一份舊版本，按「舊版本」可以還原</li></ol>
   <div class="row end"><button type="button" class="btn" id="pjClose">關閉</button></div>
 </dialog>
 
@@ -386,6 +389,37 @@
   <p id="askTextMsg" style="margin:0 0 10px"></p>
   <input id="askTextIn" maxlength="30">
   <div class="row end" style="margin-top:14px"><button type="button" class="btn" id="askTextNo">取消</button><button type="button" class="btn primary" id="askTextOk">儲存</button></div>
+</dialog>
+
+<dialog id="nleDlg" class="dlg" style="width:min(520px,94vw)">
+  <h2>匯出給其他剪接軟體</h2>
+  <p class="hint">把時間軸存成其他剪接軟體讀得懂的檔案，可以交給別人用專業軟體接著剪、調色。</p>
+  <label>要給哪個軟體？</label>
+  <div class="chips" id="nleTarget">
+    <button class="chip" data-k="fcp7" aria-pressed="true">Premiere Pro／DaVinci Resolve（.xml）</button>
+    <button class="chip" data-k="fcpx" aria-pressed="false">Final Cut Pro（.fcpxml）</button>
+  </div>
+  <label class="chk"><input type="checkbox" id="nleSrt" checked> 一起下載字幕（SRT）</label>
+  <div class="cloudbox" id="nleReport"></div>
+  <p class="hint">在那邊打開後，軟體會問影片在哪裡，指到影片所在的資料夾就會自動接上。檔案和影片要一起交給對方，最方便的是用「打包專案」。</p>
+  <div class="row end"><button type="button" class="btn" id="nleClose">取消</button><button type="button" class="btn primary" id="nleGo">下載</button></div>
+</dialog>
+
+<dialog id="packDlg" class="dlg" style="width:min(520px,94vw)">
+  <h2>打包專案（含影片）</h2>
+  <p class="hint">會在你選的位置建立一個資料夾，裡面放：</p>
+  <ul class="hint steps"><li><b>素材</b> 資料夾：這個專案用到的影片、音樂、照片（複製一份，原檔不動）</li><li><b>.qcut.json</b>：Q Cut 的剪接進度</li><li><b>.xml／.fcpxml</b>：給 Premiere、DaVinci、Final Cut 用</li><li><b>.srt</b>：字幕（有字幕才會有）</li></ul>
+  <p class="hint" id="packInfo"></p>
+  <div class="bar" id="packProg" hidden><i id="packBar"></i></div>
+  <p class="hint" id="packState"></p>
+  <div class="row end"><button type="button" class="btn" id="packClose">取消</button><button type="button" class="btn primary" id="packGo">選擇存放位置…</button></div>
+</dialog>
+
+<dialog id="verDlg" class="dlg" style="width:min(560px,94vw)">
+  <h2 id="verTitle">舊版本</h2>
+  <p class="hint">剪接時每 10 分鐘會自動留一份，最多 30 份（只存在這台電腦）。還原前會先把現在的樣子也存成一份，不怕按錯。</p>
+  <ul class="cloudlist" id="verList"></ul>
+  <div class="row end"><button type="button" class="btn" id="verClose">關閉</button></div>
 </dialog>
 
 <dialog id="askDlg" class="dlg" style="width:min(420px,92vw)">

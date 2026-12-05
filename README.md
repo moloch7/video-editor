@@ -4,6 +4,8 @@
 
 - 影片只在使用者自己的電腦上處理，不會上傳
 - 剪接進度可以下載成 .qcut.json，也可以連結 Google 雲端硬碟自動同步（只存進度，不傳影片）
+- 打包專案（進度檔＋影片＋XML 放進同一個資料夾）、每 10 分鐘自動保留舊版本
+- 匯出 XML 給 Premiere Pro、DaVinci Resolve、Final Cut Pro
 - 建議用電腦版 Chrome／Edge
 - API 金鑰只存在使用者自己的瀏覽器裡
 
