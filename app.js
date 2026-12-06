@@ -1,6 +1,6 @@
 import { Input, ALL_FORMATS, BlobSource, CanvasSink } from './vendor/mediabunny.min.mjs';
 import { transcribe, SVC, gpuReady } from './asr.js';
-import { FONTS, fontCss, drawVisual, drawTitle, drawSubtitle, ensureFonts, COLOR0, COLOR_PRESETS, COLOR_SLIDERS, hasColor, FITS, KENBURNS, TRANSITIONS, compose, SUB_PRESETS, OV_STYLES, OV_ANIMS, drawOverlay, LOGO_POS, drawLogo } from './render.js';
+import { FONTS, fontCss, drawVisual, drawTitle, drawSubtitle, ensureFonts, COLOR0, COLOR_PRESETS, COLOR_GROUPS, COLOR_SLIDERS, hasColor, FITS, KENBURNS, TRANSITIONS, compose, SUB_PRESETS, OV_STYLES, OV_ANIMS, drawOverlay, LOGO_POS, drawLogo } from './render.js';
 import { analyzeAudio, toB64, fromB64, ENV_RATE, autoThreshold, speechRanges, waveformImage } from './analyze.js';
 import { exportVideo, codecSupported, aacSupported } from './export.js';
 import * as Cloud from './cloud.js';
@@ -1137,10 +1137,14 @@ const mySet = (cat, list) => { try { localStorage.setItem('vedit.my.' + cat, JSO
 function myPresets(root, cat, label, getData, apply, describe) {
   const list = myGet(cat);
   const d = document.createElement('div');
-  d.innerHTML = `<label>我的${label}</label><div class="chips my">${list.map((p, k) => `<span class="chip mine" title="${esc(describe ? describe(p.data) : '')}"><button type="button" data-k="${k}">${esc(p.name)}</button><button type="button" class="x" data-del="${k}" aria-label="刪除「${esc(p.name)}」">×</button></span>`).join('')}<button type="button" class="chip add">＋ 把目前的存成我的${label}</button></div>`;
+  d.innerHTML = `<label>我的${label}</label><div class="chips my">${list.map((p, k) => `<span class="chip mine" title="${esc(describe ? describe(p.data) : '')}"><button type="button" data-k="${k}">${esc(p.name)}</button><button type="button" class="x" data-ren="${k}" aria-label="幫「${esc(p.name)}」改名" title="改名">✎</button><button type="button" class="x" data-del="${k}" aria-label="刪除「${esc(p.name)}」" title="刪除">×</button></span>`).join('')}<button type="button" class="chip add">＋ 把目前的存成我的${label}</button></div>`;
   root.append(d); hscroll(d.querySelector('.chips'));
   d.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => { commit(); apply(JSON.parse(JSON.stringify(list[+b.dataset.k].data))); renderInspector.force = true; changed(); toast('已套用「' + list[+b.dataset.k].name + '」'); });
   d.querySelectorAll('button[data-del]').forEach(b => b.onclick = async () => { const p = list[+b.dataset.del]; if (!await ask('刪除我的' + label + '「' + p.name + '」？', '刪除')) return; list.splice(+b.dataset.del, 1); mySet(cat, list); renderInspector.force = true; renderInspector(); });
+  d.querySelectorAll('button[data-ren]').forEach(b => b.onclick = async () => {
+    const p = list[+b.dataset.ren], name = await askText('幫「' + p.name + '」取新名字', p.name); if (!name || name === p.name) return;
+    p.name = name; mySet(cat, list); renderInspector.force = true; renderInspector(); toast('已改名為「' + name + '」');
+  });
   d.querySelector('.add').onclick = async () => {
     const name = await askText('幫這組' + label + '取個名字', '我的' + label + ' ' + (list.length + 1)); if (!name) return;
     const i = list.findIndex(x => x.name === name), rec = { name, data: JSON.parse(JSON.stringify(getData() || {})) };
@@ -1152,9 +1156,9 @@ function askText(msg, def) {
   return new Promise(res => {
     const d = $('askTextDlg'), inp = $('askTextIn'); $('askTextMsg').textContent = msg; inp.value = def || '';
     const done = v => { d.close(); res(v); };
-    $('askTextOk').onclick = () => done(inp.value.trim()); $('askTextNo').onclick = () => done('');
+    $('askTextOk').onclick = () => done(inp.value.trim()); $('askTextNo').onclick = () => done(null);
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); done(inp.value.trim()); } };
-    d.oncancel = e => { e.preventDefault(); done(''); };
+    d.oncancel = e => { e.preventDefault(); done(null); };
     d.showModal(); inp.focus(); inp.select();
   });
 }
@@ -1181,11 +1185,21 @@ function clipBasic(box, it, a) {
   $b('#iOut').onclick = () => { const off = P.t - it._s; if (off <= 0.05 || off >= itemDur(it) - 0.05) return toast('請先把播放頭移到這個片段中間'); commit(); it.out = it.in + off * sp(it); changed(); };
   if ($b('#sil')) $b('#sil').onclick = () => openSilence([it.id]);
 }
+const presetName = n => { try { return (JSON.parse(localStorage.getItem('vedit.presetNames') || '{}'))[n] || n; } catch (e) { return n; } };
+function setPresetName(orig, nm) { let m = {}; try { m = JSON.parse(localStorage.getItem('vedit.presetNames') || '{}'); } catch (e) {} nm = (nm || '').trim(); if (!nm || nm === orig) delete m[orig]; else m[orig] = nm; try { localStorage.setItem('vedit.presetNames', JSON.stringify(m)); } catch (e) {} toast(nm && nm !== orig ? '已改名為「' + nm + '」' : '已恢復原名「' + orig + '」'); }
 const colorDesc = c => COLOR_SLIDERS.flatMap(([, l]) => l).filter(([k]) => c && c[k]).map(([k, n]) => n.replace(/（.*）/, '') + ' ' + signed(c[k])).join('、') || '原色';
 function colorPanel(box, it) {
   const c = { ...COLOR0, ...(it.color || {}) };
-  box.insertAdjacentHTML('beforeend', `<div class="chips" id="cPre">${COLOR_PRESETS.map(([n], k) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>`);
+  const same = (a, b) => Object.keys(COLOR0).every(k => (a[k] || 0) === (b[k] || 0));
+  const curK = COLOR_PRESETS.findIndex(p => same(p[1], c));
+  if (curK >= 0 && !colorPanel.g) colorPanel.g = COLOR_PRESETS[curK][2];
+  const g = colorPanel.g || COLOR_GROUPS[0], ren = !!colorPanel.ren;
+  box.insertAdjacentHTML('beforeend', `<div class="pregroups" id="cGrp">${COLOR_GROUPS.map(x => `<button data-g="${x}" aria-pressed="${x === g}">${x}</button>`).join('')}</div>
+    ${ren ? '<p class="hint" style="margin:0 0 6px">點一下要改名的風格（名字留空就恢復原名）</p>' : ''}
+    <div class="chips${ren ? ' renaming' : ''}" id="cPre">${COLOR_PRESETS.map(([n, , gg], k) => gg === g ? `<button class="chip" data-k="${k}" aria-pressed="${k === curK}">${esc(presetName(n))}</button>` : '').join('')}</div><div class="renrow"><button class="ren" id="cRen" aria-pressed="${ren}">${ren ? '✓ 改好了' : '✎ 幫風格改名'}</button></div>`);
+  box.querySelector('#cRen').onclick = () => { colorPanel.ren = !ren; renderInspector.force = true; renderInspector(); };
   hscroll(box.querySelector('#cPre'));
+  box.querySelector('#cGrp').onclick = e => { const b = e.target.closest('button'); if (!b) return; colorPanel.g = b.dataset.g; renderInspector.force = true; renderInspector(); };
   myPresets(box, 'color', '調色', () => it.color || { ...COLOR0 }, d => it.color = d, colorDesc);
   const col = () => (it.color = it.color || { ...COLOR0 });
   subPanels(box, 'color', COLOR_SLIDERS.map(([g, list]) => [g, g, body => {
@@ -1196,7 +1210,10 @@ function colorPanel(box, it) {
   tools.innerHTML = `<button class="btn sm" id="cCmp">按住看原色</button><button class="btn sm" id="cReset">重設</button><button class="btn sm" id="cAll">套用到全部</button>`;
   box.append(tools);
   const $b = q => box.querySelector(q);
-  $b('#cPre').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.color = { ...COLOR_PRESETS[+b.dataset.k][1] }; renderInspector.force = true; changed(); });
+  $b('#cPre').querySelectorAll('button').forEach(b => b.onclick = async () => {
+    if (colorPanel.ren) { const orig = COLOR_PRESETS[+b.dataset.k][0], nm = await askText('幫「' + presetName(orig) + '」取新名字（原名：' + orig + '）', presetName(orig)); if (nm === null) return; setPresetName(orig, nm); renderInspector.force = true; renderInspector(); return; }
+    commit(); it.color = { ...COLOR_PRESETS[+b.dataset.k][1] }; renderInspector.force = true; changed();
+  });
   $b('#cReset').onclick = () => { commit(); delete it.color; renderInspector.force = true; changed(); };
   $b('#cAll').onclick = () => { commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.color = { ...(it.color || COLOR0) }; changed(); toast('已套用到全部影片和照片'); };
   const cmp = $b('#cCmp'); let saved = null;

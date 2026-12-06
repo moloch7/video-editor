@@ -487,3 +487,12 @@ h3{margin:14px 0 6px}
 .empty-hint #emptyOpen,.empty-hint #emptyOpen2{pointer-events:auto;margin-top:4px}
 .itabs{gap:3px}.itabs button{padding:4px 9px;font-size:14px}
 .itabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.itabs::-webkit-scrollbar{display:none}.itabs button{flex:0 0 auto;padding:4px 8px}
+
+/* 調色預設：先選類別再選風格 */
+.pregroups{display:flex;gap:2px;margin:0 0 6px;overflow-x:auto;scrollbar-width:none}
+.pregroups::-webkit-scrollbar{display:none}
+.pregroups button{flex:0 0 auto;border:0;background:none;color:var(--mute);font-size:13.5px;padding:3px 8px;border-radius:6px;cursor:pointer}
+.pregroups button[aria-pressed=true]{color:var(--ink);background:var(--panel2);font-weight:700}
+#cPre .chip[aria-pressed=true]{font-weight:700}
+.renrow{display:flex;justify-content:flex-end;margin:2px 0 4px}.renrow .ren{border:0;background:none;color:var(--acc);font-size:13px;cursor:pointer;padding:2px 4px}
+#cPre.renaming .chip{border-style:dashed}
