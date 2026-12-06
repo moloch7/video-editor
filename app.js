@@ -1306,12 +1306,13 @@ function runRef() {
 }
 $('refPick').onclick = e => { e.stopPropagation(); $('refFile').click(); };
 $('refFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) setRefImage(f); };
-$('refPaste').onclick = e => { if (e.target.closest('#refCrop')) return; if (e.target === $('refPaste') || e.target.closest('#refGrid')) $('refFile').click(); };
+$('refPaste').onclick = e => { if (e.target.closest('#refCrop')) return; if (e.target.closest('.refswap')) return; if (e.target === $('refPaste') || e.target.closest('#refGrid')) $('refFile').click(); };
 $('refDlg').addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { e.preventDefault(); setRefImage(f); } else toast('剪貼簿裡沒有圖片，請先截圖再貼上'); });
 $('refPaste').addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); $('refPaste').classList.add('over'); });
 $('refPaste').addEventListener('dragleave', () => $('refPaste').classList.remove('over'));
 $('refPaste').addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); $('refPaste').classList.remove('over'); const f = [...e.dataTransfer.files].find(x => x.type.startsWith('image/')); if (f) setRefImage(f); });
 $('refClose').onclick = () => $('refDlg').close();
+$('refClear').onclick = e => { e.stopPropagation(); refImg = null; refResult = null; $('refGrid').hidden = true; $('refCrop').hidden = true; $('refEmpty').hidden = false; $('refVals').textContent = ''; ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = true); $('refPaste').focus(); };
 $('refApply').onclick = () => { if (!refResult) return; commit(); refItem.color = { ...refResult }; renderInspector.force = true; changed(); $('refDlg').close(); toast('已套用參考配色，可以在下面再微調'); };
 $('refAll').onclick = () => { if (!refResult) return; commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.color = { ...refResult }; renderInspector.force = true; changed(); $('refDlg').close(); toast('已把參考配色套用到全部影片和照片'); };
 $('refSave').onclick = async () => {
