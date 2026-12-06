@@ -520,3 +520,17 @@ h3{margin:14px 0 6px}
 .refswap{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;margin-top:2px}
 .refswap .hint{margin:0}
 .refgrid canvas{cursor:pointer}
+
+/* 參考配色：視窗裡直接微調 */
+#refDlg{width:min(860px,96vw)!important;max-height:94vh;overflow:auto}
+.refadj{border-top:1px solid var(--line);margin-top:6px;padding-top:10px}
+.refadj[hidden]{display:none}
+.refadj-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.refadj-head .hint{margin:0;flex:1 1 200px}
+.refadj-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 16px}
+.refadj-g{font-size:13px;color:var(--mute);margin:2px 0 4px;font-weight:700}
+.refrow{display:grid;grid-template-columns:78px 1fr 38px;align-items:center;gap:6px;margin:0 0 4px;font-size:13.5px}
+.refrow small{display:block;font-size:11.5px;color:var(--mute);line-height:1.1}
+.refrow input{width:100%;accent-color:var(--acc)}
+.refrow output{text-align:right;font-variant-numeric:tabular-nums;font-size:13px}
+@media (max-width:700px){.refadj-grid{grid-template-columns:1fr}}

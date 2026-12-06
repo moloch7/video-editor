@@ -1224,16 +1224,32 @@ function colorPanel(box, it) {
   cmp.addEventListener('pointerdown', on); cmp.addEventListener('pointerup', off); cmp.addEventListener('pointerleave', off);
 }
 /* ---------- 參考配色：貼一張喜歡的截圖，自動算出調色數值 ---------- */
-let refImg = null, refItem = null, refResult = null;
+let refImg = null, refItem = null, refResult = null, refAutoVals = null, refSrc = null;
 function clipSource(it) {
   if (it.type === 'image') { const b = bitmapFor(it.assetId); return b && b.img ? [b.img, b.img.width, b.img.height] : null; }
   const v = vids.get(it.assetId); return v && v.readyState >= 2 && v.videoWidth ? [v, v.videoWidth, v.videoHeight] : null;
 }
 function paintTo(cvId, src, sw, sh, c) {
-  const cv = $(cvId), w = 200, h = Math.round(200 * sh / sw); cv.width = w; cv.height = h;
+  const cv = $(cvId), w = 360, h = Math.round(360 * sh / sw); cv.width = w; cv.height = h;
   const g = cv.getContext('2d');
   if (c) { const im = gradedPixels(src, sw, sh, c, w, h); g.putImageData(im, 0, 0); } else g.drawImage(src, 0, 0, w, h);
+  if (c && c.vignette) { const gr = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.hypot(w, h) / 2); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, c.vignette / 100 * 0.85)})`); g.fillStyle = gr; g.fillRect(0, 0, w, h); }
 }
+let refPaintQ = 0;
+function refRepaint() {
+  if (refPaintQ) return;
+  refPaintQ = requestAnimationFrame(() => { refPaintQ = 0; if (!refSrc || !refResult) return; paintTo('refCvAfter', refSrc[0], refSrc[1], refSrc[2], refResult); $('refVals').innerHTML = '<b>目前的數值：</b>' + esc(colorDesc(refResult)); });
+}
+function buildRefAdj() {
+  const grid = $('refAdjGrid');
+  grid.innerHTML = COLOR_SLIDERS.map(([gname, list]) => `<div class="refadj-col"><div class="refadj-g">${gname}</div>${list.map(([k, n, mn, mx]) => `<label class="refrow"><span>${n.replace(/（(.*)）/, '<small>$1</small>')}</span><input type="range" data-k="${k}" min="${mn}" max="${mx}" step="1" value="${refResult[k] || 0}"><output>${signed(refResult[k] || 0)}</output></label>`).join('')}</div>`).join('');
+  grid.querySelectorAll('input[type=range]').forEach(r => {
+    r.oninput = () => { refResult[r.dataset.k] = +r.value; r.nextElementSibling.textContent = signed(+r.value); refRepaint(); };
+    r.ondblclick = () => { r.value = 0; r.oninput(); };
+  });
+  $('refAdj').hidden = false;
+}
+$('refAuto').onclick = e => { e.stopPropagation(); if (!refAutoVals) return; refResult = { ...refAutoVals }; buildRefAdj(); refRepaint(); };
 async function openRefDlg(it) {
   if (!canGrade()) return toast('這台裝置的瀏覽器不支援進階調色，沒辦法用參考配色');
   refItem = it;
@@ -1241,7 +1257,7 @@ async function openRefDlg(it) {
   if (P.t < it._s || P.t >= it._s + itemDur(it)) { setTime(it._s + Math.min(1, itemDur(it) / 2)); await new Promise(r => setTimeout(r, 450)); }
   $('refDlg').showModal(); $('refPaste').focus();
   $('refCrop').hidden = true;
-  if (refImg) runRef(); else { $('refEmpty').hidden = false; $('refGrid').hidden = true; $('refVals').textContent = ''; ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = true); }
+  if (refImg) runRef(); else { $('refAdj').hidden = true; $('refEmpty').hidden = false; $('refGrid').hidden = true; $('refVals').textContent = ''; ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = true); }
 }
 async function setRefImage(blob) {
   if (!blob || !/^image\//.test(blob.type)) return toast('請貼上或選擇一張圖片');
@@ -1288,6 +1304,7 @@ $('refTab').hidden = !(navigator.mediaDevices && navigator.mediaDevices.getDispl
 function runRef() {
   const src = clipSource(refItem);
   if (!src) { $('refVals').textContent = '還讀不到這段的畫面，請先按一下播放再試一次'; return; }
+  refSrc = src;
   // 參考圖：去掉黑邊
   const full = document.createElement('canvas'), s = Math.min(1, 480 / refImg.width); full.width = Math.round(refImg.width * s); full.height = Math.round(refImg.height * s);
   const fg = full.getContext('2d', { willReadFrequently: true }); fg.drawImage(refImg, 0, 0, full.width, full.height);
@@ -1298,9 +1315,10 @@ function runRef() {
   paintTo('refCvRef', crop, crop.width, crop.height, null);
   paintTo('refCvBefore', src[0], src[1], src[2], null);
   setTimeout(() => {
-    refResult = Match.match(src[0], src[1], src[2], refStats);
+    refResult = Match.match(src[0], src[1], src[2], refStats); refAutoVals = { ...refResult };
     paintTo('refCvAfter', src[0], src[1], src[2], refResult);
     $('refVals').innerHTML = '<b>算出來的數值：</b>' + esc(colorDesc(refResult));
+    buildRefAdj();
     ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = false);
   }, 30);
 }
@@ -1312,7 +1330,7 @@ $('refPaste').addEventListener('dragover', e => { e.preventDefault(); e.stopProp
 $('refPaste').addEventListener('dragleave', () => $('refPaste').classList.remove('over'));
 $('refPaste').addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); $('refPaste').classList.remove('over'); const f = [...e.dataTransfer.files].find(x => x.type.startsWith('image/')); if (f) setRefImage(f); });
 $('refClose').onclick = () => $('refDlg').close();
-$('refClear').onclick = e => { e.stopPropagation(); refImg = null; refResult = null; $('refGrid').hidden = true; $('refCrop').hidden = true; $('refEmpty').hidden = false; $('refVals').textContent = ''; ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = true); $('refPaste').focus(); };
+$('refClear').onclick = e => { e.stopPropagation(); refImg = null; refResult = null; $('refAdj').hidden = true; $('refGrid').hidden = true; $('refCrop').hidden = true; $('refEmpty').hidden = false; $('refVals').textContent = ''; ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = true); $('refPaste').focus(); };
 $('refApply').onclick = () => { if (!refResult) return; commit(); refItem.color = { ...refResult }; renderInspector.force = true; changed(); $('refDlg').close(); toast('已套用參考配色，可以在下面再微調'); };
 $('refAll').onclick = () => { if (!refResult) return; commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.color = { ...refResult }; renderInspector.force = true; changed(); $('refDlg').close(); toast('已把參考配色套用到全部影片和照片'); };
 $('refSave').onclick = async () => {

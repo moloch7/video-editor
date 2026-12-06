@@ -454,6 +454,10 @@
   </div>
   <input type="file" id="refFile" accept="image/*" hidden>
   <p class="hint" id="refVals"></p>
+  <div class="refadj" id="refAdj" hidden>
+    <div class="refadj-head"><b>在這裡直接微調</b><span class="hint">對照上面「參考畫面」和「套用後」調到滿意再套用</span><button type="button" class="btn sm" id="refAuto">回到自動算的數值</button></div>
+    <div class="refadj-grid" id="refAdjGrid"></div>
+  </div>
   <p class="hint">小提醒：參考畫面和你的畫面內容越像（同樣是桌面、手、作品），結果越準。算出來的數字都會填進調色欄位，可以再微調。</p>
   <div class="row end wrap"><button type="button" class="btn" id="refClose">關閉</button><button type="button" class="btn" id="refSave" disabled>存成我的調色</button><button type="button" class="btn" id="refAll" disabled>套用到全部</button><button type="button" class="btn primary" id="refApply" disabled>套用到這段</button></div>
 </dialog>
