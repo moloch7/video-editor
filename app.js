@@ -757,9 +757,11 @@ function renderTimeline() {
     }
     const label = it.type === 'title' ? '文字頁：' + (it.text || '').split('\n')[0] : (a ? (it.type === 'image' ? '圖片：' : '') + a.name : '');
     const fx = it.type === 'clip' ? [sp(it) !== 1 ? sp(it) + 'x' : '', hasColor(it.color) ? '調色' : '', it.muted ? '靜音' : (it.volume ?? 1) !== 1 ? Math.round((it.volume ?? 1) * 100) + '%' : ''].filter(Boolean).join(' · ') : '';
-    const tr = it.trans && it.trans.type !== 'none' ? `<span class="tr" title="轉場">⧓</span>` : '';
-    d.innerHTML = `<span class="h l"></span>${tr}${fx ? `<span class="fx">${fx}</span>` : ''}<span class="lbl">${esc(label)} · ${fmtShort(itemDur(it))}</span><span class="h r"></span>`;
+    const idx = P.main.indexOf(it), hasTr = it.trans && it.trans.type !== 'none';
+    const tr = idx > 0 ? `<button type="button" class="jn${hasTr ? ' on' : ''}" data-jn="${it.id}" title="${hasTr ? '轉場：' + esc((TRANSITIONS.find(t => t[0] === it.trans.type) || [, ''])[1]) + '（點一下修改）' : '在這裡加轉場'}">${hasTr ? trIcon(it.trans.type) : '<span>＋</span>'}</button>` : '';
+    d.innerHTML = `<span class="h l"></span>${fx ? `<span class="fx">${fx}</span>` : ''}<span class="lbl">${esc(label)} · ${fmtShort(itemDur(it))}</span><span class="h r"></span>`;
     trackMain.append(d);
+    if (tr) { const j = document.createElement('div'); j.innerHTML = tr; const jb = j.firstChild; jb.style.left = (it._s * px) + 'px'; trackMain.append(jb); }
   }
   trackMusic.textContent = '';
   for (const m of P.music) {
@@ -822,6 +824,8 @@ ruler.addEventListener('pointerdown', e => {
   scrubStart(e);
 });
 trackMain.addEventListener('pointerdown', e => {
+  const jn = e.target.closest('.jn');
+  if (jn) { e.preventDefault(); e.stopPropagation(); if (playing) pause(); inspTab = 'trans'; if (matchMedia('(max-width:900px)').matches) switchTab('props'); select({ kind: 'item', id: jn.dataset.jn }, true); renderInspector.force = true; renderInspector(); return; }
   const el = e.target.closest('.item');
   if (!el) { select(null); scrubStart(e); return; }
   const it = P.main.find(x => x.id === el.dataset.id); if (!it) return;
@@ -1055,6 +1059,15 @@ let sel = null;
 function select(s, silent) { sel = s; if (!silent) { renderTimeline(); renderInspector(); renderSubList(true); } }
 function inspectorHost() { return matchMedia('(max-width:900px)').matches ? document.querySelector('[data-pane=props]') : $('inspector'); }
 function renderInspector() {
+  // 重畫屬性面板時，記住捲到哪裡，不要每按一下就跳回最上面
+  const host0 = inspectorHost(), key = (sel ? sel.kind + ':' + sel.id : '') + '|' + inspTab;
+  const scs = []; for (let el = host0; el && el !== document.body; el = el.parentElement) { const o = getComputedStyle(el).overflowY; if ((o === 'auto' || o === 'scroll') && el.scrollTop > 0) scs.push([el, el.scrollTop]); }
+  const insp = host0.querySelector('.insp'); if (insp) for (const el of insp.querySelectorAll('*')) { if (el.scrollTop > 0) { const o = getComputedStyle(el).overflowY; if (o === 'auto' || o === 'scroll') scs.push([el.className, el.scrollTop]); } }
+  const same = renderInspector.key === key; renderInspector.key = key;
+  _renderInspector();
+  if (same && scs.length) { const fix = () => { for (const [el, t] of scs) { const e = typeof el === 'string' ? host0.querySelector('.' + el.split(' ')[0]) : el; if (e) e.scrollTop = t; } }; fix(); requestAnimationFrame(fix); }
+}
+function _renderInspector() {
   const host = inspectorHost(), other = host.id === 'inspector' ? document.querySelector('[data-pane=props]') : $('inspector');
   other.textContent = '';
   if (host.contains(document.activeElement) && document.activeElement.matches('input,textarea') && !renderInspector.force) return;
@@ -1122,6 +1135,18 @@ function bindRange(el, apply, relayout, label, fmt) {
 const pct = v => Math.round(v) + '%', signed = v => (v > 0 ? '+' : '') + Math.round(v);
 /* ---------- 屬性面板分頁 ---------- */
 let inspTab = 'basic';
+/* 轉場小圖示：A＝前一段（深色）、B＝下一段（亮色） */
+const TR_ICON = {
+  none: '<rect x="3" y="4" width="34" height="20" rx="3" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".5"/><path d="M11 21L29 7" stroke="currentColor" stroke-width="1.8" opacity=".6"/>',
+  dissolve: '<defs><linearGradient id="tgD" x1="0" x2="1"><stop offset="0" stop-color="#5b5248"/><stop offset="1" stop-color="#e9a54a"/></linearGradient></defs><rect x="3" y="4" width="34" height="20" rx="3" fill="url(#tgD)"/>',
+  black: '<rect x="3" y="4" width="10" height="20" rx="2" fill="#5b5248"/><rect x="15" y="4" width="10" height="20" rx="2" fill="#000" stroke="#777" stroke-width=".8"/><rect x="27" y="4" width="10" height="20" rx="2" fill="#e9a54a"/>',
+  white: '<rect x="3" y="4" width="10" height="20" rx="2" fill="#5b5248"/><rect x="15" y="4" width="10" height="20" rx="2" fill="#fff"/><rect x="27" y="4" width="10" height="20" rx="2" fill="#e9a54a"/>',
+  push: '<rect x="1" y="4" width="16" height="20" rx="2" fill="#5b5248"/><rect x="17" y="4" width="22" height="20" rx="2" fill="#e9a54a"/><path d="M33 14H22m4-4l-4 4 4 4" fill="none" stroke="#2a2118" stroke-width="1.8"/>',
+  wipe: '<rect x="3" y="4" width="34" height="20" rx="3" fill="#5b5248"/><rect x="3" y="4" width="18" height="20" rx="3" fill="#e9a54a"/><path d="M21 3v22" stroke="#fff" stroke-width="1.6"/><path d="M25 14h7m-3-3l3 3-3 3" fill="none" stroke="#fff" stroke-width="1.6"/>',
+  zoom: '<rect x="3" y="4" width="34" height="20" rx="3" fill="#5b5248"/><rect x="12" y="9" width="16" height="10" rx="2" fill="#e9a54a"/><path d="M8 8l3 3M32 8l-3 3M8 20l3-3M32 20l-3-3" stroke="#fff" stroke-width="1.4"/>',
+  slideup: '<rect x="3" y="1" width="34" height="12" rx="2" fill="#5b5248"/><rect x="3" y="13" width="34" height="14" rx="2" fill="#e9a54a"/><path d="M20 24v-8m-4 4l4-4 4 4" fill="none" stroke="#2a2118" stroke-width="1.8"/>',
+};
+const trIcon = (k, cls = '') => `<svg class="tri ${cls}" viewBox="0 0 40 28" aria-hidden="true">${TR_ICON[k] || TR_ICON.none}</svg>`;
 function tabbed(box, head, tabs) {
   box.insertAdjacentHTML('beforeend', head);
   const cur = tabs.find(t => t[0] === inspTab) || tabs[0];
@@ -1417,11 +1442,12 @@ function appendFrame(box, it) {
 function appendTrans(box, it) {
   const i = P.main.indexOf(it), tr = it.trans || { type: 'none', dur: 0.6 }, first = i === 0;
   const $b = section(box, `<h3 style="margin-top:2px">${first ? '開頭進場效果' : '和前一段之間的轉場'}</h3>
-    <div class="chips" id="trT">${TRANSITIONS.filter(([k]) => !first || ['none', 'dissolve', 'black', 'white', 'zoom'].includes(k)).map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${(tr.type || 'none') === k}">${first && k === 'dissolve' ? '從黑畫面淡入' : n}</button>`).join('')}</div>
-    ${tr.type && tr.type !== 'none' ? slHtml('trD', '轉場長度（秒）', 0.2, 2, 0.1, tr.dur || 0.6) : ''}
+    <div class="trgrid" id="trT">${TRANSITIONS.filter(([k]) => !first || ['none', 'dissolve', 'black', 'white', 'zoom'].includes(k)).map(([k, n]) => `<button class="trchip" data-k="${k}" aria-pressed="${(tr.type || 'none') === k}">${trIcon(first && k === 'dissolve' ? 'black' : k)}<span>${first && k === 'dissolve' ? '從黑畫面淡入' : n}</span></button>`).join('')}</div>
+    ${tr.type && tr.type !== 'none' ? slHtml('trD', '轉場長度（秒）', 0.2, 5, 0.1, tr.dur || 0.6) + `<div class="chips" id="trQ" style="margin:2px 0 6px">${[0.5, 1, 1.5, 2, 3, 4, 5].map(v => `<button class="chip" data-v="${v}" aria-pressed="${Math.abs((tr.dur || 0.6) - v) < 0.01}">${v} 秒</button>`).join('')}</div>` + (() => { const t = itemTrans(i); return t && t.d < (tr.dur || 0.6) - 0.05 ? `<p class="hint" style="margin:0 0 6px">片段比較短，實際只會做 ${t.d.toFixed(1)} 秒（轉場最長是前後片段長度的 9 成）</p>` : ''; })() : ''}
     <div class="row wrap"><button class="btn sm" id="trAll">轉場套用到每一段</button></div>`);
   $b('#trT').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.trans = { type: b.dataset.k, dur: tr.dur || 0.6 }; renderInspector.force = true; changed(); P.t = it._s; setTime(Math.max(0, it._s - 0.4)); });
   if ($b('#trD')) bindRange($b('#trD'), v => it.trans.dur = v, false, $b('#trDV'), v => (+v).toFixed(1) + ' 秒');
+  if ($b('#trQ')) $b('#trQ').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.trans.dur = +b.dataset.v; renderInspector.force = true; changed(); setTime(Math.max(0, it._s - 0.4)); });
   $b('#trAll').onclick = () => { commit(); P.main.forEach((x, k) => { if (k > 0) x.trans = { ...(it.trans || { type: 'none' }) }; }); changed(); toast('已套用到每一段之間'); };
   myPresets(box, 'trans', '轉場', () => it.trans || { type: 'none', dur: 0.6 }, d => it.trans = d, d => (TRANSITIONS.find(t => t[0] === d.type) || [, '無'])[1] + ' ' + (d.dur || 0.6) + ' 秒');
 }
