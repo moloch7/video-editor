@@ -823,6 +823,30 @@ ruler.addEventListener('pointerdown', e => {
   if (mk) { e.preventDefault(); const m = tlMarkers().find(x => x.id === mk.dataset.id); select({ kind: 'mk', id: mk.dataset.id }); if (m) setTime(m.t); return; }
   scrubStart(e);
 });
+// 把轉場從屬性區拖到時間軸的接點上
+function nearestJunction(e) {
+  const r = trackMain.getBoundingClientRect(), x = e.clientX - r.left; let best = -1, bd = 1e9;
+  for (let i = 1; i < P.main.length; i++) { const d = Math.abs(P.main[i]._s * px - x); if (d < bd) { bd = d; best = i; } }
+  return bd < 60 ? best : -1;
+}
+trackMain.addEventListener('dragover', e => {
+  if (!e.dataTransfer.types.includes('application/x-qcut-trans')) return;
+  const i = nearestJunction(e);
+  trackMain.querySelectorAll('.jn.hot').forEach(x => x.classList.remove('hot'));
+  if (i < 0) return;
+  e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy';
+  const j = trackMain.querySelector(`.jn[data-jn="${P.main[i].id}"]`); if (j) j.classList.add('hot');
+});
+trackMain.addEventListener('dragleave', e => { if (!trackMain.contains(e.relatedTarget)) trackMain.querySelectorAll('.jn.hot').forEach(x => x.classList.remove('hot')); });
+trackMain.addEventListener('drop', e => {
+  const k = e.dataTransfer.getData('application/x-qcut-trans'); if (!k) return;
+  e.preventDefault(); e.stopPropagation(); document.body.classList.remove('trdrag');
+  const i = nearestJunction(e); if (i < 0) return toast('請拖到兩段影片中間的接點上');
+  const it = P.main[i]; commit(); it.trans = { type: k, dur: (it.trans && it.trans.dur) || 0.6 };
+  inspTab = 'trans'; select({ kind: 'item', id: it.id }, true); renderInspector.force = true; changed();
+  setTime(Math.max(0, it._s - 0.4));
+  toast('已加上「' + (TRANSITIONS.find(t => t[0] === k) || [, ''])[1] + '」轉場');
+});
 trackMain.addEventListener('pointerdown', e => {
   const jn = e.target.closest('.jn');
   if (jn) { e.preventDefault(); e.stopPropagation(); if (playing) pause(); inspTab = 'trans'; if (matchMedia('(max-width:900px)').matches) switchTab('props'); select({ kind: 'item', id: jn.dataset.jn }, true); renderInspector.force = true; renderInspector(); return; }
@@ -1442,9 +1466,12 @@ function appendFrame(box, it) {
 function appendTrans(box, it) {
   const i = P.main.indexOf(it), tr = it.trans || { type: 'none', dur: 0.6 }, first = i === 0;
   const $b = section(box, `<h3 style="margin-top:2px">${first ? '開頭進場效果' : '和前一段之間的轉場'}</h3>
-    <div class="trgrid" id="trT">${TRANSITIONS.filter(([k]) => !first || ['none', 'dissolve', 'black', 'white', 'zoom'].includes(k)).map(([k, n]) => `<button class="trchip" data-k="${k}" aria-pressed="${(tr.type || 'none') === k}">${trIcon(first && k === 'dissolve' ? 'black' : k)}<span>${first && k === 'dissolve' ? '從黑畫面淡入' : n}</span></button>`).join('')}</div>
+    <div class="trgrid" id="trT">${TRANSITIONS.filter(([k]) => !first || ['none', 'dissolve', 'black', 'white', 'zoom'].includes(k)).map(([k, n]) => `<button class="trchip" draggable="true" data-k="${k}" aria-pressed="${(tr.type || 'none') === k}">${trIcon(first && k === 'dissolve' ? 'black' : k)}<span>${first && k === 'dissolve' ? '從黑畫面淡入' : n}</span></button>`).join('')}</div>
     ${tr.type && tr.type !== 'none' ? slHtml('trD', '轉場長度（秒）', 0.2, 5, 0.1, tr.dur || 0.6) + `<div class="chips" id="trQ" style="margin:2px 0 6px">${[0.5, 1, 1.5, 2, 3, 4, 5].map(v => `<button class="chip" data-v="${v}" aria-pressed="${Math.abs((tr.dur || 0.6) - v) < 0.01}">${v} 秒</button>`).join('')}</div>` + (() => { const t = itemTrans(i); return t && t.d < (tr.dur || 0.6) - 0.05 ? `<p class="hint" style="margin:0 0 6px">片段比較短，實際只會做 ${t.d.toFixed(1)} 秒（轉場最長是前後片段長度的 9 成）</p>` : ''; })() : ''}
+    <p class="hint desk-only" style="margin:0 0 6px">小技巧：可以直接把上面的轉場<b>拖到時間軸上任何一個接點</b></p>
     <div class="row wrap"><button class="btn sm" id="trAll">轉場套用到每一段</button></div>`);
+  $b('#trT').querySelectorAll('.trchip').forEach(b => b.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-qcut-trans', b.dataset.k); e.dataTransfer.effectAllowed = 'copy'; document.body.classList.add('trdrag'); }));
+  $b('#trT').querySelectorAll('.trchip').forEach(b => b.addEventListener('dragend', () => { document.body.classList.remove('trdrag'); trackMain.querySelectorAll('.jn.hot').forEach(x => x.classList.remove('hot')); }));
   $b('#trT').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.trans = { type: b.dataset.k, dur: tr.dur || 0.6 }; renderInspector.force = true; changed(); P.t = it._s; setTime(Math.max(0, it._s - 0.4)); });
   if ($b('#trD')) bindRange($b('#trD'), v => it.trans.dur = v, false, $b('#trDV'), v => (+v).toFixed(1) + ' 秒');
   if ($b('#trQ')) $b('#trQ').querySelectorAll('button').forEach(b => b.onclick = () => { commit(); it.trans.dur = +b.dataset.v; renderInspector.force = true; changed(); setTime(Math.max(0, it._s - 0.4)); });

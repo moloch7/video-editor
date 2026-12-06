@@ -546,3 +546,8 @@ h3{margin:14px 0 6px}
 .jn.on{opacity:1;width:30px;height:22px;background:var(--panel);padding:1px}
 .jn .tri{width:26px;height:18px}
 .item .tr{display:none}
+
+/* 拖曳轉場時，接點放大提示 */
+body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 0 3px rgba(233,165,74,.25)}
+.jn.hot{background:var(--acc)!important;color:var(--accInk)!important;transform:translateX(-50%) scale(1.5)!important}
+.trchip[draggable=true]{cursor:grab}
