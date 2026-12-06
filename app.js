@@ -1,10 +1,11 @@
 import { Input, ALL_FORMATS, BlobSource, CanvasSink } from './vendor/mediabunny.min.mjs';
 import { transcribe, SVC, gpuReady } from './asr.js';
-import { FONTS, fontCss, drawVisual, drawTitle, drawSubtitle, ensureFonts, COLOR0, COLOR_PRESETS, COLOR_GROUPS, COLOR_SLIDERS, hasColor, FITS, KENBURNS, TRANSITIONS, compose, SUB_PRESETS, OV_STYLES, OV_ANIMS, drawOverlay, LOGO_POS, drawLogo } from './render.js';
+import { FONTS, fontCss, drawVisual, drawTitle, drawSubtitle, ensureFonts, COLOR0, COLOR_PRESETS, COLOR_GROUPS, COLOR_SLIDERS, hasColor, FITS, KENBURNS, TRANSITIONS, compose, SUB_PRESETS, OV_STYLES, OV_ANIMS, drawOverlay, LOGO_POS, drawLogo, gradedPixels, canGrade } from './render.js';
 import { analyzeAudio, toB64, fromB64, ENV_RATE, autoThreshold, speechRanges, waveformImage } from './analyze.js';
 import { exportVideo, codecSupported, aacSupported } from './export.js';
 import * as Cloud from './cloud.js';
 import * as NLE from './nle.js';
+import * as Match from './colormatch.js';
 
 const F = window.SRTFMT;
 const $ = id => document.getElementById(id);
@@ -1207,13 +1208,14 @@ function colorPanel(box, it) {
     for (const [k] of list) bindRange(body.querySelector('#c_' + k), v => col()[k] = v, false, body.querySelector('#c_' + k + 'V'), signed);
   }]));
   const tools = document.createElement('div'); tools.className = 'row wrap'; tools.style.marginTop = '8px';
-  tools.innerHTML = `<button class="btn sm" id="cCmp">按住看原色</button><button class="btn sm" id="cReset">重設</button><button class="btn sm" id="cAll">套用到全部</button>`;
+  tools.innerHTML = `<button class="btn sm primary" id="cRef">參考配色…</button><button class="btn sm" id="cCmp">按住看原色</button><button class="btn sm" id="cReset">重設</button><button class="btn sm" id="cAll">套用到全部</button>`;
   box.append(tools);
   const $b = q => box.querySelector(q);
   $b('#cPre').querySelectorAll('button').forEach(b => b.onclick = async () => {
     if (colorPanel.ren) { const orig = COLOR_PRESETS[+b.dataset.k][0], nm = await askText('幫「' + presetName(orig) + '」取新名字（原名：' + orig + '）', presetName(orig)); if (nm === null) return; setPresetName(orig, nm); renderInspector.force = true; renderInspector(); return; }
     commit(); it.color = { ...COLOR_PRESETS[+b.dataset.k][1] }; renderInspector.force = true; changed();
   });
+  $b('#cRef').onclick = () => openRefDlg(it);
   $b('#cReset').onclick = () => { commit(); delete it.color; renderInspector.force = true; changed(); };
   $b('#cAll').onclick = () => { commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.color = { ...(it.color || COLOR0) }; changed(); toast('已套用到全部影片和照片'); };
   const cmp = $b('#cCmp'); let saved = null;
@@ -1221,6 +1223,103 @@ function colorPanel(box, it) {
   const off = () => { if (saved !== null) { it.color = saved; saved = null; if (!playing) draw(); } };
   cmp.addEventListener('pointerdown', on); cmp.addEventListener('pointerup', off); cmp.addEventListener('pointerleave', off);
 }
+/* ---------- 參考配色：貼一張喜歡的截圖，自動算出調色數值 ---------- */
+let refImg = null, refItem = null, refResult = null;
+function clipSource(it) {
+  if (it.type === 'image') { const b = bitmapFor(it.assetId); return b && b.img ? [b.img, b.img.width, b.img.height] : null; }
+  const v = vids.get(it.assetId); return v && v.readyState >= 2 && v.videoWidth ? [v, v.videoWidth, v.videoHeight] : null;
+}
+function paintTo(cvId, src, sw, sh, c) {
+  const cv = $(cvId), w = 200, h = Math.round(200 * sh / sw); cv.width = w; cv.height = h;
+  const g = cv.getContext('2d');
+  if (c) { const im = gradedPixels(src, sw, sh, c, w, h); g.putImageData(im, 0, 0); } else g.drawImage(src, 0, 0, w, h);
+}
+async function openRefDlg(it) {
+  if (!canGrade()) return toast('這台裝置的瀏覽器不支援進階調色，沒辦法用參考配色');
+  refItem = it;
+  // 播放頭不在這段上，就移過來，才拿得到這段的畫面
+  if (P.t < it._s || P.t >= it._s + itemDur(it)) { setTime(it._s + Math.min(1, itemDur(it) / 2)); await new Promise(r => setTimeout(r, 450)); }
+  $('refDlg').showModal(); $('refPaste').focus();
+  $('refCrop').hidden = true;
+  if (refImg) runRef(); else { $('refEmpty').hidden = false; $('refGrid').hidden = true; $('refVals').textContent = ''; ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = true); }
+}
+async function setRefImage(blob) {
+  if (!blob || !/^image\//.test(blob.type)) return toast('請貼上或選擇一張圖片');
+  try { refImg = await createImageBitmap(blob); } catch (e) { return toast('讀不出這張圖片'); }
+  runRef();
+}
+// 從另一個分頁擷取：瀏覽器會問要分享哪個分頁，抓一張畫面後馬上停止分享
+let cropSrc = null, cropSel = null;
+async function captureTab() {
+  let st;
+  try { st = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser' }, audio: false, selfBrowserSurface: 'exclude', preferCurrentTab: false }); }
+  catch (e) { if (e && e.name !== 'NotAllowedError') toast('沒辦法擷取：' + (e.message || e)); return; }
+  try {
+    const v = document.createElement('video'); v.muted = true; v.srcObject = st; await v.play();
+    await new Promise(r => setTimeout(r, 350));
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
+    cropSrc = c; showCrop();
+  } finally { st.getTracks().forEach(t => t.stop()); }
+}
+function showCrop() {
+  $('refEmpty').hidden = true; $('refGrid').hidden = true; $('refCrop').hidden = false; cropSel = null; $('refCropBox').hidden = true;
+  const cv = $('refCropCv'), s = Math.min(1, 560 / cropSrc.width); cv.width = Math.round(cropSrc.width * s); cv.height = Math.round(cropSrc.height * s);
+  cv.getContext('2d').drawImage(cropSrc, 0, 0, cv.width, cv.height);
+  // 自動猜影片範圍：找畫面裡最大的「不是一整片白或黑」的區塊太複雜，先讓使用者框
+}
+{
+  const cv = $('refCropCv'), box = $('refCropBox'); let st = null;
+  const pt = e => { const r = cv.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)]; };
+  const show = () => { if (!cropSel) { box.hidden = true; return; } const [x, y, w, h] = cropSel; Object.assign(box.style, { left: x * 100 + '%', top: y * 100 + '%', width: w * 100 + '%', height: h * 100 + '%' }); box.hidden = false; };
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); cv.setPointerCapture(e.pointerId); st = pt(e); cropSel = null; show(); });
+  cv.addEventListener('pointermove', e => { if (!st) return; const [x, y] = pt(e); cropSel = [Math.min(st[0], x), Math.min(st[1], y), Math.abs(x - st[0]), Math.abs(y - st[1])]; show(); });
+  cv.addEventListener('pointerup', () => { st = null; if (cropSel && (cropSel[2] < 0.03 || cropSel[3] < 0.03)) { cropSel = null; show(); } });
+  cv.addEventListener('click', e => e.stopPropagation());
+}
+$('refCropNo').onclick = e => { e.stopPropagation(); $('refCrop').hidden = true; if (refImg) $('refGrid').hidden = false; else $('refEmpty').hidden = false; };
+$('refCropOk').onclick = async e => {
+  e.stopPropagation();
+  const [x, y, w, h] = cropSel || [0, 0, 1, 1], W = cropSrc.width, H = cropSrc.height;
+  refImg = await createImageBitmap(cropSrc, Math.round(x * W), Math.round(y * H), Math.max(2, Math.round(w * W)), Math.max(2, Math.round(h * H)));
+  $('refCrop').hidden = true; runRef();
+};
+$('refTab').onclick = e => { e.stopPropagation(); captureTab(); };
+$('refTab').hidden = !(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+function runRef() {
+  const src = clipSource(refItem);
+  if (!src) { $('refVals').textContent = '還讀不到這段的畫面，請先按一下播放再試一次'; return; }
+  // 參考圖：去掉黑邊
+  const full = document.createElement('canvas'), s = Math.min(1, 480 / refImg.width); full.width = Math.round(refImg.width * s); full.height = Math.round(refImg.height * s);
+  const fg = full.getContext('2d', { willReadFrequently: true }); fg.drawImage(refImg, 0, 0, full.width, full.height);
+  const box = Match.trimBorders(fg.getImageData(0, 0, full.width, full.height));
+  const crop = document.createElement('canvas'); crop.width = box.w; crop.height = box.h; crop.getContext('2d').drawImage(full, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
+  const refStats = Match.stats(gradedPixels(crop, crop.width, crop.height, null));
+  $('refEmpty').hidden = true; $('refGrid').hidden = false; $('refVals').textContent = '計算中…';
+  paintTo('refCvRef', crop, crop.width, crop.height, null);
+  paintTo('refCvBefore', src[0], src[1], src[2], null);
+  setTimeout(() => {
+    refResult = Match.match(src[0], src[1], src[2], refStats);
+    paintTo('refCvAfter', src[0], src[1], src[2], refResult);
+    $('refVals').innerHTML = '<b>算出來的數值：</b>' + esc(colorDesc(refResult));
+    ['refApply', 'refAll', 'refSave'].forEach(id => $(id).disabled = false);
+  }, 30);
+}
+$('refPick').onclick = e => { e.stopPropagation(); $('refFile').click(); };
+$('refFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) setRefImage(f); };
+$('refPaste').onclick = e => { if (e.target.closest('#refCrop')) return; if (e.target === $('refPaste') || e.target.closest('#refGrid')) $('refFile').click(); };
+$('refDlg').addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { e.preventDefault(); setRefImage(f); } else toast('剪貼簿裡沒有圖片，請先截圖再貼上'); });
+$('refPaste').addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); $('refPaste').classList.add('over'); });
+$('refPaste').addEventListener('dragleave', () => $('refPaste').classList.remove('over'));
+$('refPaste').addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); $('refPaste').classList.remove('over'); const f = [...e.dataTransfer.files].find(x => x.type.startsWith('image/')); if (f) setRefImage(f); });
+$('refClose').onclick = () => $('refDlg').close();
+$('refApply').onclick = () => { if (!refResult) return; commit(); refItem.color = { ...refResult }; renderInspector.force = true; changed(); $('refDlg').close(); toast('已套用參考配色，可以在下面再微調'); };
+$('refAll').onclick = () => { if (!refResult) return; commit(); for (const x of P.main) if (x.type === 'clip' || x.type === 'image') x.color = { ...refResult }; renderInspector.force = true; changed(); $('refDlg').close(); toast('已把參考配色套用到全部影片和照片'); };
+$('refSave').onclick = async () => {
+  if (!refResult) return; const name = await askText('幫這組調色取個名字', '參考配色 ' + (myGet('color').length + 1)); if (!name) return;
+  const list = myGet('color'), i = list.findIndex(x => x.name === name), rec = { name, data: { ...refResult } };
+  if (i >= 0) list[i] = rec; else list.push(rec); mySet('color', list); renderInspector.force = true; renderInspector(); toast('已存成「' + name + '」，以後在「我的調色」一鍵套用');
+};
+
 function audioPanel(box, it, a) {
   box.innerHTML = `${slHtml('aV', '音量', 0, 200, 1, Math.round((it.volume ?? 1) * 100))}
     <label class="chk"><input type="checkbox" id="aM" ${it.muted ? 'checked' : ''}> 靜音</label>

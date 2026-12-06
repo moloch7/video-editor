@@ -11,3 +11,4 @@
 
 使用的開源元件：[Mediabunny](https://mediabunny.dev)（MPL-2.0）、Transformers.js、OpenCC、Google Fonts 免費字型。
 - 安裝成電腦 App 後，雙擊 .qcut 進度檔就能用 Q Cut 打開
+- 參考配色：貼上喜歡的畫面截圖（或從分頁擷取），自動算出調色數值

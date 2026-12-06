@@ -435,6 +435,28 @@
   <div class="row end"><button type="button" class="btn" id="verClose">關閉</button></div>
 </dialog>
 
+<dialog id="refDlg" class="dlg" style="width:min(640px,96vw)">
+  <h2>參考配色</h2>
+  <ol class="hint steps" style="margin-top:0">
+    <li>在另一個分頁打開範例影片（YouTube 等），<b>暫停</b>在喜歡的畫面</li>
+    <li>回來按「<b>從分頁擷取畫面</b>」，選那個分頁，再框出影片範圍就好</li>
+    <li>或者自己截圖後貼上：Windows <code>Win + Shift + S</code> → <code>Ctrl + V</code>；Mac <code>Cmd + Ctrl + Shift + 4</code> → <code>Cmd + V</code>；也可以把截圖檔或 Mac 右下角跳出的截圖小圖直接拖進框裡</li>
+  </ol>
+  <div class="refpaste" id="refPaste" tabindex="0">
+    <div id="refEmpty"><svg class="i" aria-hidden="true"><use href="#i-photo"/></svg><button type="button" class="btn primary" id="refTab">從分頁擷取畫面…</button><span>或在這裡貼上截圖、把圖片拖進來</span><button type="button" class="btn sm" id="refPick">選擇圖片…</button></div>
+    <div id="refCrop" hidden><p class="hint" style="margin:0 0 6px">用滑鼠<b>框出影片畫面</b>的範圍（不框就用整張）</p><div class="cropwrap"><canvas id="refCropCv"></canvas><div class="cropbox" id="refCropBox" hidden></div></div><div class="row end" style="margin-top:8px"><button type="button" class="btn sm" id="refCropNo">取消</button><button type="button" class="btn sm primary" id="refCropOk">用這個範圍</button></div></div>
+    <div class="refgrid" id="refGrid" hidden>
+      <figure><canvas id="refCvRef"></canvas><figcaption>參考畫面</figcaption></figure>
+      <figure><canvas id="refCvBefore"></canvas><figcaption>你的畫面（原本）</figcaption></figure>
+      <figure><canvas id="refCvAfter"></canvas><figcaption>套用後</figcaption></figure>
+    </div>
+  </div>
+  <input type="file" id="refFile" accept="image/*" hidden>
+  <p class="hint" id="refVals"></p>
+  <p class="hint">小提醒：參考畫面和你的畫面內容越像（同樣是桌面、手、作品），結果越準。算出來的數字都會填進調色欄位，可以再微調。</p>
+  <div class="row end wrap"><button type="button" class="btn" id="refClose">關閉</button><button type="button" class="btn" id="refSave" disabled>存成我的調色</button><button type="button" class="btn" id="refAll" disabled>套用到全部</button><button type="button" class="btn primary" id="refApply" disabled>套用到這段</button></div>
+</dialog>
+
 <dialog id="askDlg" class="dlg" style="width:min(420px,92vw)">
   <p id="askMsg" style="white-space:pre-line;margin:0 0 16px"></p>
   <div class="row end"><button type="button" class="btn" id="askNo">取消</button><button type="button" class="btn primary" id="askOk">確定</button></div>

@@ -127,6 +127,18 @@ function gradeSource(src, sw, sh, c, maxW, maxH) {
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   return cv;
 }
+/* 參考配色用：把畫面縮小、套上調色後讀出像素（WebGL 不能用時就不調色） */
+let pixC = null;
+export function gradedPixels(src, sw, sh, c, maxW = 128, maxH = 72) {
+  const s = Math.min(1, maxW / sw, maxH / sh), w = Math.max(2, Math.round(sw * s)), h = Math.max(2, Math.round(sh * s));
+  if (!pixC) pixC = document.createElement('canvas');
+  if (pixC.width !== w || pixC.height !== h) { pixC.width = w; pixC.height = h; }
+  const g = pixC.getContext('2d', { willReadFrequently: true });
+  const out = c && hasColor(c) ? gradeSource(src, sw, sh, c, maxW, maxH) : null;
+  g.clearRect(0, 0, w, h); g.drawImage(out || src, 0, 0, w, h);
+  return g.getImageData(0, 0, w, h);
+}
+export const canGrade = () => !!grader();
 function vignette(ctx, W, H, amt) {
   if (!amt) return;
   const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.hypot(W, H) / 2);

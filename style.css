@@ -496,3 +496,24 @@ h3{margin:14px 0 6px}
 #cPre .chip[aria-pressed=true]{font-weight:700}
 .renrow{display:flex;justify-content:flex-end;margin:2px 0 4px}.renrow .ren{border:0;background:none;color:var(--acc);font-size:13px;cursor:pointer;padding:2px 4px}
 #cPre.renaming .chip{border-style:dashed}
+
+/* 參考配色 */
+.refpaste{border:1.5px dashed var(--line);border-radius:14px;padding:14px;min-height:150px;display:grid;place-items:center;outline:none;cursor:pointer}
+.refpaste:focus,.refpaste.over{border-color:var(--acc)}
+#refEmpty{display:grid;justify-items:center;gap:6px;text-align:center;color:var(--mute)}
+#refEmpty[hidden],.refgrid[hidden]{display:none}
+#refEmpty .i{width:32px;height:32px;color:var(--acc)}
+#refEmpty b{color:var(--ink);font-size:16px}
+.refgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;width:100%}
+.refgrid figure{margin:0;display:grid;gap:4px;justify-items:center}
+.refgrid canvas{width:100%;height:auto;border-radius:8px;background:#000}
+.refgrid figcaption{font-size:13px;color:var(--mute)}
+@media (max-width:600px){.refgrid{grid-template-columns:1fr 1fr}.refgrid figure:first-child{grid-column:1/-1}}
+
+#refCrop{width:100%}
+#refCrop[hidden]{display:none}
+.cropwrap{position:relative;line-height:0;user-select:none}
+.cropwrap canvas{width:100%;height:auto;border-radius:8px;cursor:crosshair;touch-action:none}
+.cropbox{position:absolute;border:2px solid var(--acc);box-shadow:0 0 0 9999px rgba(0,0,0,.45);border-radius:2px;pointer-events:none}
+.cropbox[hidden]{display:none}
+.cropwrap{overflow:hidden;border-radius:8px}
