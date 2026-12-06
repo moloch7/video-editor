@@ -23,7 +23,7 @@ export async function ensureFonts(list) {
 }
 
 /* ---------- 調色 ---------- */
-export const COLOR0 = { bright: 0, contrast: 0, shadows: 0, highlights: 0, sat: 0, vib: 0, temp: 0, tint: 0, hue: 0, fade: 0, sharp: 0, vignette: 0 };
+export const COLOR0 = { expo: 0, bright: 0, contrast: 0, mid: 0, shadows: 0, highlights: 0, whites: 0, blacks: 0, sat: 0, vib: 0, temp: 0, tint: 0, hue: 0, fade: 0, sharp: 0, vignette: 0 };
 const C = o => ({ ...COLOR0, ...o });
 export const COLOR_PRESETS = [
   ['原色', C({}), '常用'],
@@ -61,29 +61,32 @@ export const COLOR_PRESETS = [
 ];
 export const COLOR_GROUPS = ['常用', '清新', '溫暖', '冷調', '電影', '黑白'];
 export const COLOR_SLIDERS = [
-  ['光線', [['bright', '亮度', -60, 60], ['contrast', '對比', -60, 60], ['shadows', '陰影（暗部）', -100, 100], ['highlights', '亮部', -100, 100]]],
+  ['光線', [['expo', '曝光（整體亮暗）', -100, 100], ['bright', '亮度', -60, 60], ['contrast', '對比', -60, 60], ['mid', '中間調（灰階亮暗）', -100, 100], ['highlights', '亮部', -100, 100], ['shadows', '陰影（暗部）', -100, 100], ['whites', '白色（最亮處）', -100, 100], ['blacks', '黑色（最暗處）', -100, 100]]],
   ['顏色', [['sat', '飽和度', -100, 100], ['vib', '自然飽和度', -100, 100], ['temp', '色溫（冷 ↔ 暖）', -100, 100], ['tint', '色調（綠 ↔ 洋紅）', -100, 100], ['hue', '色相', -180, 180]]],
   ['效果', [['fade', '褪色（底片感）', 0, 100], ['sharp', '銳利度', -100, 100], ['vignette', '暗角', 0, 100]]],
 ];
 export const hasColor = c => !!(c && Object.keys(COLOR0).some(k => c[k]));
 export function colorFilter(c) {
   if (!hasColor(c)) return 'none';
-  return `brightness(${1 + (c.bright || 0) / 100}) contrast(${1 + (c.contrast || 0) / 100}) saturate(${Math.max(0, 1 + (c.sat || 0) / 100)})${c.hue ? ` hue-rotate(${c.hue}deg)` : ''}`;
+  return `brightness(${(1 + (c.bright || 0) / 100) * Math.pow(2, (c.expo || 0) / 100 * 1.5)}) contrast(${1 + (c.contrast || 0) / 100}) saturate(${Math.max(0, 1 + (c.sat || 0) / 100)})${c.hue ? ` hue-rotate(${c.hue}deg)` : ''}`;
 }
 /* 用顯示卡（WebGL）調色：陰影、亮部、色調…一般畫布做不到的都在這裡 */
 let GL = null;
 const VS = 'attribute vec2 p;varying vec2 v;void main(){v=vec2((p.x+1.)*.5,(1.-p.y)*.5);gl_Position=vec4(p,0.,1.);}';
 const FS = `precision mediump float;varying vec2 v;uniform sampler2D t;uniform vec2 px;
-uniform float br,co,sh,hl,sa,vi,te,ti,hu,fa,sp;
+uniform float br,co,sh,hl,sa,vi,te,ti,hu,fa,sp,ex,mi,wt,bk;
 void main(){
   vec3 c=texture2D(t,v).rgb;
   if(sp!=0.){vec3 b=(texture2D(t,v+vec2(px.x,0.)).rgb+texture2D(t,v-vec2(px.x,0.)).rgb+texture2D(t,v+vec2(0.,px.y)).rgb+texture2D(t,v-vec2(0.,px.y)).rgb)*.25;c=c+(c-b)*sp;}
+  c*=exp2(ex*1.5);
   c*=1.+br;
   c*=vec3(1.+te*.12,1.-ti*.08,1.-te*.12);
   float l=dot(c,vec3(.2126,.7152,.0722));
   float ws=1.-smoothstep(0.,.55,l),wh=smoothstep(.45,1.,l);
   c+=c*sh*ws*.9+sh*ws*.06;
   c+=hl*wh*.35;
+  if(mi!=0.){c=pow(max(c,vec3(0.)),vec3(pow(2.,-mi*.8)));}
+  if(wt!=0.||bk!=0.){float l2=dot(c,vec3(.2126,.7152,.0722));c+=wt*.28*smoothstep(.6,1.,l2)+bk*.14*(1.-smoothstep(0.,.35,l2));}
   c=(c-.5)*(1.+co)+.5;
   l=dot(c,vec3(.2126,.7152,.0722));
   c=mix(vec3(l),c,1.+sa);
@@ -107,7 +110,7 @@ function grader() {
     const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const u = {}; for (const k of ['px', 'br', 'co', 'sh', 'hl', 'sa', 'vi', 'te', 'ti', 'hu', 'fa', 'sp']) u[k] = gl.getUniformLocation(pr, k);
+    const u = {}; for (const k of ['px', 'br', 'co', 'sh', 'hl', 'sa', 'vi', 'te', 'ti', 'hu', 'fa', 'sp', 'ex', 'mi', 'wt', 'bk']) u[k] = gl.getUniformLocation(pr, k);
     return (GL = { cv, gl, u });
   } catch (e) { console.warn('WebGL 調色無法使用，改用簡易調色', e); return (GL = false); }
 }
@@ -123,6 +126,7 @@ function gradeSource(src, sw, sh, c, maxW, maxH) {
   gl.uniform2f(u.px, 1 / w, 1 / h);
   gl.uniform1f(u.br, f('bright')); gl.uniform1f(u.co, f('contrast')); gl.uniform1f(u.sh, f('shadows')); gl.uniform1f(u.hl, f('highlights'));
   gl.uniform1f(u.sa, f('sat')); gl.uniform1f(u.vi, f('vib')); gl.uniform1f(u.te, f('temp')); gl.uniform1f(u.ti, f('tint'));
+  gl.uniform1f(u.ex, f('expo')); gl.uniform1f(u.mi, f('mid')); gl.uniform1f(u.wt, f('whites')); gl.uniform1f(u.bk, f('blacks'));
   gl.uniform1f(u.hu, (c.hue || 0) * Math.PI / 180); gl.uniform1f(u.fa, f('fade')); gl.uniform1f(u.sp, f('sharp') * 1.5);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   return cv;
