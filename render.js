@@ -208,19 +208,55 @@ export function drawFit(ctx, src, sw, sh, W, H) {
 }
 
 /* ---------- 轉場 ---------- */
-export const TRANSITIONS = [['none', '無'], ['dissolve', '交叉溶接'], ['black', '黑場淡入淡出'], ['white', '閃白'], ['push', '推移'], ['wipe', '擦除'], ['zoom', '放大進場'], ['slideup', '往上推']];
+export const TRANSITIONS = [
+  ['none', '無'], ['dissolve', '交叉溶接'], ['black', '黑場淡入淡出'], ['white', '閃白'], ['blur', '模糊溶接'],
+  ['push', '往左推'], ['pushright', '往右推'], ['slideup', '往上推'], ['pushdown', '往下推'],
+  ['coverleft', '從右滑入'], ['coverright', '從左滑入'],
+  ['wipe', '往右擦除'], ['wipeleft', '往左擦除'], ['wipeup', '往上擦除'], ['wipedown', '往下擦除'],
+  ['zoom', '放大進場'], ['zoomout', '縮小退場'], ['zoomblur', '衝刺放大'], ['spin', '旋轉進場'],
+  ['circle', '圓形展開'], ['circleclose', '圓形收合'], ['diamond', '菱形展開'], ['clock', '時鐘掃描'],
+  ['barn', '左右打開'], ['barnv', '上下打開'], ['blinds', '百葉窗'], ['checker', '方格'],
+];
 /** A：前一個畫面，B：下一個畫面，p：0→1 */
 export function compose(ctx, A, B, p, type, W, H) {
-  const e = ease(clamp(p, 0, 1));
+  p = clamp(p, 0, 1);
+  const e = ease(p), cx = W / 2, cy = H / 2, hyp = Math.hypot(W, H) / 2;
+  const reveal = path => { ctx.drawImage(A, 0, 0, W, H); ctx.save(); ctx.beginPath(); path(); ctx.clip(); ctx.drawImage(B, 0, 0, W, H); ctx.restore(); };
   switch (type) {
     case 'black': case 'white': {
       ctx.drawImage(p < 0.5 ? A : B, 0, 0, W, H);
       ctx.globalAlpha = p < 0.5 ? p * 2 : (1 - p) * 2; ctx.fillStyle = type === 'black' ? '#000' : '#fff'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; break;
     }
+    case 'blur': {
+      const b = Math.sin(p * Math.PI) * Math.max(W, H) * 0.012;
+      ctx.filter = `blur(${b.toFixed(1)}px)`; ctx.drawImage(A, 0, 0, W, H); ctx.globalAlpha = e; ctx.drawImage(B, 0, 0, W, H); ctx.globalAlpha = 1; ctx.filter = 'none'; break;
+    }
     case 'push': ctx.drawImage(A, -e * W, 0, W, H); ctx.drawImage(B, (1 - e) * W, 0, W, H); break;
+    case 'pushright': ctx.drawImage(A, e * W, 0, W, H); ctx.drawImage(B, -(1 - e) * W, 0, W, H); break;
     case 'slideup': ctx.drawImage(A, 0, -e * H, W, H); ctx.drawImage(B, 0, (1 - e) * H, W, H); break;
-    case 'wipe': ctx.drawImage(A, 0, 0, W, H); ctx.save(); ctx.beginPath(); ctx.rect(0, 0, e * W, H); ctx.clip(); ctx.drawImage(B, 0, 0, W, H); ctx.restore(); break;
+    case 'pushdown': ctx.drawImage(A, 0, e * H, W, H); ctx.drawImage(B, 0, -(1 - e) * H, W, H); break;
+    case 'coverleft': ctx.drawImage(A, 0, 0, W, H); ctx.drawImage(B, (1 - e) * W, 0, W, H); break;
+    case 'coverright': ctx.drawImage(A, 0, 0, W, H); ctx.drawImage(B, -(1 - e) * W, 0, W, H); break;
+    case 'wipe': reveal(() => ctx.rect(0, 0, e * W, H)); break;
+    case 'wipeleft': reveal(() => ctx.rect((1 - e) * W, 0, e * W + 1, H)); break;
+    case 'wipeup': reveal(() => ctx.rect(0, (1 - e) * H, W, e * H + 1)); break;
+    case 'wipedown': reveal(() => ctx.rect(0, 0, W, e * H)); break;
     case 'zoom': { ctx.drawImage(A, 0, 0, W, H); const s = 0.7 + 0.3 * e; ctx.globalAlpha = Math.min(1, p * 1.6); ctx.drawImage(B, W * (1 - s) / 2, H * (1 - s) / 2, W * s, H * s); ctx.globalAlpha = 1; break; }
+    case 'zoomout': { ctx.drawImage(B, 0, 0, W, H); const s = 1 - 0.35 * e; ctx.globalAlpha = 1 - e; ctx.drawImage(A, W * (1 - s) / 2, H * (1 - s) / 2, W * s, H * s); ctx.globalAlpha = 1; break; }
+    case 'zoomblur': { ctx.drawImage(B, 0, 0, W, H); const s = 1 + 0.6 * e; ctx.globalAlpha = 1 - e; ctx.filter = `blur(${(e * W * 0.01).toFixed(1)}px)`; ctx.drawImage(A, W * (1 - s) / 2, H * (1 - s) / 2, W * s, H * s); ctx.filter = 'none'; ctx.globalAlpha = 1; break; }
+    case 'spin': { ctx.drawImage(A, 0, 0, W, H); ctx.save(); ctx.translate(cx, cy); ctx.rotate(-(1 - e) * Math.PI / 2); const s = 0.4 + 0.6 * e; ctx.scale(s, s); ctx.globalAlpha = Math.min(1, p * 2); ctx.drawImage(B, -cx, -cy, W, H); ctx.restore(); ctx.globalAlpha = 1; break; }
+    case 'circle': reveal(() => ctx.arc(cx, cy, e * hyp, 0, Math.PI * 2)); break;
+    case 'circleclose': { ctx.drawImage(B, 0, 0, W, H); ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, (1 - e) * hyp, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(A, 0, 0, W, H); ctx.restore(); break; }
+    case 'diamond': { const r = e * (cx + cy); reveal(() => { ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath(); }); break; }
+    case 'clock': reveal(() => { ctx.moveTo(cx, cy); ctx.arc(cx, cy, hyp * 1.05, -Math.PI / 2, -Math.PI / 2 + e * Math.PI * 2); ctx.closePath(); }); break;
+    case 'barn': reveal(() => ctx.rect(cx - e * cx, 0, e * W, H)); break;
+    case 'barnv': reveal(() => ctx.rect(0, cy - e * cy, W, e * H)); break;
+    case 'blinds': { const n = 10, h = H / n; reveal(() => { for (let k = 0; k < n; k++) ctx.rect(0, k * h, W, e * h + 0.5); }); break; }
+    case 'checker': {
+      const cols = 8, rows = Math.max(4, Math.round(8 * H / W)), cw = W / cols, ch = H / rows;
+      reveal(() => { for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) { const d = (i + j) / (cols + rows - 2) * 0.5, c = clamp((p - d) / 0.5, 0, 1); if (c > 0) ctx.rect(i * cw + cw * (1 - c) / 2, j * ch + ch * (1 - c) / 2, cw * c + 0.5, ch * c + 0.5); } });
+      break;
+    }
     default: ctx.drawImage(A, 0, 0, W, H); ctx.globalAlpha = e; ctx.drawImage(B, 0, 0, W, H); ctx.globalAlpha = 1;
   }
 }
