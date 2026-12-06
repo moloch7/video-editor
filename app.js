@@ -1203,23 +1203,39 @@ function tabbed(box, head, tabs) {
 /* ---------- 我的預設（存在這台電腦，所有專案都能用） ---------- */
 const myGet = cat => { try { return JSON.parse(localStorage.getItem('vedit.my.' + cat) || '[]'); } catch (e) { return []; } };
 const mySet = (cat, list) => { try { localStorage.setItem('vedit.my.' + cat, JSON.stringify(list)); } catch (e) {} };
+// 我的預設：記得最後用的是哪一組，改了數值可以直接「存回原本名字」或「另存新名字」
+const myLast = {};
+const myNorm = o => JSON.stringify(Object.entries(o || {}).filter(([, v]) => v !== 0 && v !== null && v !== undefined && v !== false && v !== '').sort(([a], [b]) => a < b ? -1 : 1));
 function myPresets(root, cat, label, getData, apply, describe) {
-  const list = myGet(cat);
+  const list = myGet(cat), cur = myNorm(getData());
+  const lastI = list.findIndex(x => x.name === myLast[cat]), last = lastI >= 0 ? list[lastI] : null;
+  const dirty = last && myNorm(last.data) !== cur;
   const d = document.createElement('div');
-  d.innerHTML = `<label>我的${label}</label><div class="chips my">${list.map((p, k) => `<span class="chip mine" title="${esc(describe ? describe(p.data) : '')}"><button type="button" data-k="${k}">${esc(p.name)}</button><button type="button" class="x" data-ren="${k}" aria-label="幫「${esc(p.name)}」改名" title="改名">✎</button><button type="button" class="x" data-del="${k}" aria-label="刪除「${esc(p.name)}」" title="刪除">×</button></span>`).join('')}<button type="button" class="chip add">＋ 把目前的存成我的${label}</button></div>`;
+  d.innerHTML = `<label>我的${label}</label><div class="chips my">${list.map((p, k) => `<span class="chip mine${myNorm(p.data) === cur ? ' on' : ''}" title="${esc(describe ? describe(p.data) : '')}"><button type="button" data-k="${k}">${esc(p.name)}</button><button type="button" class="x" data-ren="${k}" aria-label="幫「${esc(p.name)}」改名" title="改名">✎</button><button type="button" class="x" data-del="${k}" aria-label="刪除「${esc(p.name)}」" title="刪除">×</button></span>`).join('')}<button type="button" class="chip add">＋ ${list.length ? '另存新的' : '把目前的存成我的' + label}</button></div>
+    ${last ? `<div class="mydirty"${dirty ? '' : ' hidden'}><span>你改過「${esc(last.name)}」的數值</span><button type="button" class="btn sm primary" data-upd>存回「${esc(last.name)}」</button><button type="button" class="btn sm" data-new>另存新名字</button></div>` : ''}`;
   root.append(d); hscroll(d.querySelector('.chips'));
-  d.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => { commit(); apply(JSON.parse(JSON.stringify(list[+b.dataset.k].data))); renderInspector.force = true; changed(); toast('已套用「' + list[+b.dataset.k].name + '」'); });
-  d.querySelectorAll('button[data-del]').forEach(b => b.onclick = async () => { const p = list[+b.dataset.del]; if (!await ask('刪除我的' + label + '「' + p.name + '」？', '刪除')) return; list.splice(+b.dataset.del, 1); mySet(cat, list); renderInspector.force = true; renderInspector(); });
+  const saveAs = async (def) => {
+    const name = await askText('幫這組' + label + '取個名字（用一樣的名字會覆蓋）', def); if (!name) return;
+    const i = list.findIndex(x => x.name === name), rec = { name, data: JSON.parse(JSON.stringify(getData() || {})) };
+    if (i >= 0) { if (!await ask('已經有「' + name + '」了，要用目前的數值覆蓋它嗎？', '覆蓋')) return; list[i] = rec; } else list.push(rec);
+    myLast[cat] = name; mySet(cat, list); renderInspector.force = true; renderInspector(); toast('已存成「' + name + '」');
+  };
+  d.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => { const p = list[+b.dataset.k]; commit(); apply(JSON.parse(JSON.stringify(p.data))); myLast[cat] = p.name; renderInspector.force = true; changed(); toast('已套用「' + p.name + '」'); });
+  d.querySelectorAll('button[data-del]').forEach(b => b.onclick = async () => { const p = list[+b.dataset.del]; if (!await ask('刪除我的' + label + '「' + p.name + '」？', '刪除')) return; list.splice(+b.dataset.del, 1); if (myLast[cat] === p.name) delete myLast[cat]; mySet(cat, list); renderInspector.force = true; renderInspector(); });
   d.querySelectorAll('button[data-ren]').forEach(b => b.onclick = async () => {
     const p = list[+b.dataset.ren], name = await askText('幫「' + p.name + '」取新名字', p.name); if (!name || name === p.name) return;
-    p.name = name; mySet(cat, list); renderInspector.force = true; renderInspector(); toast('已改名為「' + name + '」');
+    if (myLast[cat] === p.name) myLast[cat] = name; p.name = name; mySet(cat, list); renderInspector.force = true; renderInspector(); toast('已改名為「' + name + '」');
   });
-  d.querySelector('.add').onclick = async () => {
-    const name = await askText('幫這組' + label + '取個名字', '我的' + label + ' ' + (list.length + 1)); if (!name) return;
-    const i = list.findIndex(x => x.name === name), rec = { name, data: JSON.parse(JSON.stringify(getData() || {})) };
-    if (i >= 0) list[i] = rec; else list.push(rec);
-    mySet(cat, list); renderInspector.force = true; renderInspector(); toast('已存成「' + name + '」');
-  };
+  d.querySelector('.add').onclick = () => saveAs('我的' + label + ' ' + (list.length + 1));
+  if (last) {
+    // 拉滑桿時即時判斷有沒有改過，不用等畫面重畫
+    const box = d.querySelector('.mydirty'); let q = 0;
+    const check = () => { q = 0; const on = myNorm(last.data) !== myNorm(getData()); box.hidden = !on; d.querySelectorAll('.chip.mine').forEach((c, k) => c.classList.toggle('on', myNorm(list[k].data) === myNorm(getData()))); };
+    const sched = () => { if (!q) q = requestAnimationFrame(check); };
+    root.addEventListener('input', sched); root.addEventListener('change', sched); root.addEventListener('click', sched);
+    d.querySelector('[data-upd]').onclick = () => { list[lastI] = { name: last.name, data: JSON.parse(JSON.stringify(getData() || {})) }; mySet(cat, list); renderInspector.force = true; renderInspector(); toast('已更新「' + last.name + '」'); };
+    d.querySelector('[data-new]').onclick = () => saveAs(last.name + ' 2');
+  }
 }
 function askText(msg, def) {
   return new Promise(res => {

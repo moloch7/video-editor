@@ -551,3 +551,9 @@ h3{margin:14px 0 6px}
 body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 0 3px rgba(233,165,74,.25)}
 .jn.hot{background:var(--acc)!important;color:var(--accInk)!important;transform:translateX(-50%) scale(1.5)!important}
 .trchip[draggable=true]{cursor:grab}
+
+/* 我的預設：改過數值時的「存回／另存」 */
+.mydirty{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 8px;padding:8px 10px;border-radius:10px;background:var(--panel2);border:1px dashed var(--acc);font-size:13.5px}
+.mydirty span{flex:1 1 100%;color:var(--mute)}
+.chip.mine.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
+.mydirty[hidden]{display:none}
