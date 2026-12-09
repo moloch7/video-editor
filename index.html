@@ -180,7 +180,8 @@
 
       </div>
       <div class="sp" data-sub="rules">
-      <h3 style="margin-top:2px">自動字幕的排版規則</h3>
+      <h3 style="margin-top:2px">字幕規則</h3>
+      <p class="hint" style="margin-top:0">自動產生的字幕會照這些規則整理；匯入的 SRT 也可以按最下面的按鈕套用。</p>
       <label for="maxLen">每行最多幾個字</label>
       <input type="number" id="maxLen" min="6" max="40" value="15">
       <label for="fillers">要刪掉的口頭語</label>
@@ -197,9 +198,14 @@
           <tr><td><code>/規則/=取代</code></td><td>正規表示式（進階）</td></tr>
         </table>
       </details>
+      <label class="chk"><input type="checkbox" id="cnNum"> 阿拉伯數字改成中文數字（3 → 三、25% → 百分之二十五、2024年 → 二〇二四年）</label>
       <p class="hint" id="ruleErr"></p>
-      <button class="btn sm" id="reflow">套用規則重新排版字幕</button>
-      <p class="hint">會把自動產生的字幕依新規則重排，你手動改過的字會被覆蓋。</p>
+      <div class="rulebtns">
+        <button class="btn sm primary" id="applyRulesNow">套用到現有的全部字幕（含匯入的 SRT）</button>
+        <p class="hint">只改文字（錯字取代、刪口頭語、數字轉中文），每句的時間和斷句都不動。改錯可以按「復原」。</p>
+        <button class="btn sm" id="reflow">重新排版自動產生的字幕</button>
+        <p class="hint">依每行字數重新斷句，只對「自動產生」的字幕有效，你手動改過的字會被覆蓋。</p>
+      </div>
 
       </div>
       <div class="sp" data-sub="fonts">

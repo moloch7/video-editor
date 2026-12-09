@@ -641,3 +641,5 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 body.sbdrag,body.sbdrag *{cursor:grabbing!important}
 .menu.ctx{position:fixed;z-index:200}
 .menu button:disabled{opacity:.4;cursor:default}
+.rulebtns{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+.rulebtns .hint{margin:4px 0 10px}

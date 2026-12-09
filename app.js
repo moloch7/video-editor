@@ -407,7 +407,47 @@ function buildOpts() {
   $('ruleErr').textContent = rules.errors.join('；'); $('ruleErr').className = 'hint' + (rules.errors.length ? ' warn' : '');
   return { max: Math.max(6, parseInt($('maxLen').value) || 15), fillers: $('fillers').value.split(/[\s,，、]+/).filter(Boolean), rules };
 }
-const buildSubs = segs => F.build(segs, buildOpts()).map(e => ({ id: uid(), start: e.start, end: e.end, text: e.text }));
+/* ---------- 阿拉伯數字 → 中文數字 ---------- */
+const ZD = '零一二三四五六七八九', ZU = ['', '十', '百', '千'], ZB = ['', '萬', '億', '兆'];
+function intZh(str) {
+  str = str.replace(/^0+(?=\d)/, ''); if (str === '0') return '零';
+  if (str.length > 16) return [...str].map(d => ZD[d]).join('');
+  const groups = []; for (let i = str.length; i > 0; i -= 4) groups.unshift(str.slice(Math.max(0, i - 4), i));
+  let out = '', zero = false;
+  groups.forEach((g, gi) => {
+    const big = ZB[groups.length - 1 - gi]; let part = '';
+    g = g.padStart(4, '0');
+    for (let i = 0; i < 4; i++) {
+      const d = +g[i];
+      if (d === 0) { zero = part !== '' || out !== ''; continue; }
+      if (zero) { part += '零'; zero = false; }
+      part += ZD[d] + ZU[3 - i];
+    }
+    if (part) out += part + big; else if (out) zero = true;
+  });
+  return out.replace(/^一十/, '十');
+}
+const digitsZh = s => [...s].map(d => '〇一二三四五六七八九'[d]).join('');
+function numToZh(text) {
+  return String(text)
+    .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/(\d+(?:\.\d+)?)\s*[%％]/g, (m, n) => '百分之' + numToZh(n))
+    .replace(/(\d{4})(?=\s*年)/g, (m, y) => digitsZh(y))
+    .replace(/(\d{1,2}):(\d{2})(?!\d)/g, (m, h, mi) => intZh(h) + '點' + (+mi ? intZh(mi) + '分' : ''))
+    .replace(/(\d+)\.(\d+)/g, (m, a, b) => intZh(a) + '點' + [...b].map(d => ZD[d]).join(''))
+    .replace(/\d+/g, n => n.length >= 5 && /^0/.test(n) ? digitsZh(n) : intZh(n));
+}
+$('cnNum').checked = store.get('cnNum', '0') === '1';
+$('cnNum').onchange = e => store.set('cnNum', e.target.checked ? '1' : '0');
+const finishText = t => $('cnNum').checked ? numToZh(t) : t;
+const buildSubs = segs => F.build(segs, buildOpts()).map(e => ({ id: uid(), start: e.start, end: e.end, text: finishText(e.text) }));
+// 只改文字、不動時間：讓匯入的 SRT 也能套用規則
+function applyRulesToText(t, o) {
+  let x = String(t);
+  for (const r of o.rules.ops) x = r.re ? x.replace(r.re, r.to) : x.split(r.from).join(r.to);
+  x = F.clean ? F.clean(x, o.fillers, o.rules.head) : x;
+  return finishText(x).trim();
+}
 async function queueAsr(id) {
   const a = asset(id); if (!a || !files.has(id)) { toast('請先重新連結這支影片'); return; }
   if (a.raw.done) {
@@ -1342,7 +1382,7 @@ function askText(msg, def) {
     const d = $('askTextDlg'), inp = $('askTextIn'); $('askTextMsg').textContent = msg; inp.value = def || '';
     const done = v => { d.close(); res(v); };
     $('askTextOk').onclick = () => done(inp.value.trim()); $('askTextNo').onclick = () => done(null);
-    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); done(inp.value.trim()); } };
+    inp.onkeydown = e => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); done(inp.value.trim()); } };
     d.oncancel = e => { e.preventDefault(); done(null); };
     d.showModal(); inp.focus(); inp.select();
   });
@@ -1923,14 +1963,18 @@ function subInspector(box) {
 /* =========================================================
    字幕清單
    ========================================================= */
-let subRowsKey = '';
+let subRowsKey = '', restoringFocus = false;
 function renderSubList(onlyMarks) {
   const list = tlSubs(), q = $('subSearch').value.trim();
   $('subCount').textContent = list.length ? '共 ' + list.length + ' 句' + (q ? '（篩選中）' : '') : '還沒有字幕。到「素材」按「自動產生字幕」，或按「＋ 新增字幕」自己打。';
   const key = list.map(s => s.sid + s.iid).join(',') + '|' + q + '|' + textMode;
   const ol = $('subList');
   if (onlyMarks && key === subRowsKey) { markSubRows(); return; }
-  subRowsKey = key; ol.textContent = '';
+  subRowsKey = key;
+  // 重畫清單時記住正在改的那一句和游標位置，不然改字改到一半會跳掉
+  const ae = document.activeElement, pane = document.querySelector('[data-pane=subs]');
+  const fk = ae && ol.contains(ae) && ae.matches('textarea') ? ae.closest('li').dataset.k : null, fs = fk != null ? ae.selectionStart : 0, fe = fk != null ? ae.selectionEnd : 0, keepTop = pane ? pane.scrollTop : 0;
+  restoringFocus = true; ol.textContent = ''; restoringFocus = false;
   const frag = document.createDocumentFragment();
   list.forEach((s, k) => {
     if (q && !s.text.includes(q)) return;
@@ -1940,7 +1984,8 @@ function renderSubList(onlyMarks) {
     if (textMode) li.classList.add('tm');
     frag.append(li);
   });
-  ol.append(frag); markSubRows(); fitSubRows(); lastHi = null; { const si = subAt(list, P.t); highlightSub(si >= 0 ? list[si] : null); }
+  ol.append(frag); markSubRows(); fitSubRows();
+  if (fk != null) { const t = ol.querySelector(`li[data-k="${fk}"] textarea`); if (t) { restoringFocus = true; t.focus({ preventScroll: true }); try { t.setSelectionRange(fs, fe); } catch (e) {} restoringFocus = false; } if (pane) pane.scrollTop = keepTop; } lastHi = null; { const si = subAt(list, P.t); highlightSub(si >= 0 ? list[si] : null); }
 }
 // 字幕框自動長高，長句子會換行，不會被切掉
 // 新的 Chrome 會自己依內容長高（field-sizing），不用一行一行量，幾千句也很快
@@ -1997,15 +2042,20 @@ $('subList').addEventListener('click', e => {
   select({ kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }, true); renderTimeline(); renderInspector(); markSubRows();
   if (!playing && !e.target.matches('input,textarea')) setTime(s.s + 0.001, true);
 });
-$('subList').addEventListener('focusin', e => { if (e.target.matches('textarea')) { beginEdit(); const s = tlSubs()[+e.target.closest('li').dataset.k]; if (s && !playing) setTime(s.s + 0.001, true); } });
-$('subList').addEventListener('focusout', e => { if (e.target.matches('textarea')) endEdit(); });
+$('subList').addEventListener('focusin', e => { if (restoringFocus) return; if (e.target.matches('textarea')) { beginEdit(); const s = tlSubs()[+e.target.closest('li').dataset.k]; if (s && !playing) setTime(s.s + 0.001, true); } });
+$('subList').addEventListener('focusout', e => { if (e.target.matches('textarea') && !restoringFocus && pendingSnap) setTimeout(() => { if (pendingSnap) endEdit(); }, 0); }); // 等焦點移到下一句再存，避免清單重畫把游標弄丟
 $('subList').addEventListener('input', e => {
   if (e.target.classList.contains('pick')) return;
   const li = e.target.closest('li'), s = tlSubs()[+li.dataset.k]; if (!s) return;
   const a = asset(s.aid), o = a.subs.find(x => x.id === s.sid); if (!o) return;
   o.text = e.target.value.replace(/\n/g, ' '); s.text = o.text; fitSubRows(e.target); renderSubBlocks(); if (!playing) draw(); scheduleSave();
 });
+// 注音、拼音選字中（輸入法組字）不要攔截方向鍵、Enter、Backspace
+let imeBusy = false, imeT = 0;
+$('subList').addEventListener('compositionstart', () => { imeBusy = true; clearTimeout(imeT); });
+$('subList').addEventListener('compositionend', () => { clearTimeout(imeT); imeT = setTimeout(() => imeBusy = false, 80); }); // Safari 會在組字結束後馬上補送一個 Enter
 $('subList').addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229 || imeBusy) return;
   const ta = e.target; if (!ta.matches || !ta.matches('textarea')) return;
   const k = +ta.closest('li').dataset.k;
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); endEdit(); splitSub(k, ta.selectionStart); return; }
@@ -2197,6 +2247,19 @@ for (const id of ['model', 'svc', 'apiUrl', 'apiModel', 'apiKey', 'maxLen', 'fil
 function fillSvc(force) { const s = SVC[$('svc').value]; if (s && (force || !$('apiUrl').value)) { $('apiUrl').value = s[0]; $('apiModel').value = s[1]; store.set('apiUrl', s[0]); store.set('apiModel', s[1]); } }
 $('svc').addEventListener('change', () => fillSvc(true)); fillSvc(false); setEngine(store.get('engine', 'local'));
 $('rules').addEventListener('input', buildOpts);
+$('applyRulesNow').onclick = async () => {
+  const assets = P.assets.filter(a => a.subs && a.subs.length);
+  if (!assets.length) return toast('還沒有字幕');
+  const o = buildOpts(); if (o.rules.errors.length) return toast('規則有寫錯的地方，先修正再套用');
+  let changedN = 0;
+  const plan = assets.map(a => a.subs.map(x => applyRulesToText(x.text, o)));
+  assets.forEach((a, i) => a.subs.forEach((x, j) => { if (plan[i][j] !== x.text) changedN++; }));
+  if (!changedN) return toast('套用後沒有任何字幕需要改');
+  if (!await ask('套用規則會改到 ' + changedN + ' 句字幕的文字（時間不會變）。確定嗎？之後可以按「復原」改回來。', '套用')) return;
+  commit();
+  assets.forEach((a, i) => { a.subs.forEach((x, j) => x.text = plan[i][j]); a.subs = a.subs.filter(x => x.text); });
+  subsCache = null; subRowsKey = ''; changed(); renderSubList(); toast('已改好 ' + changedN + ' 句字幕');
+};
 $('reflow').onclick = async () => {
   const done = P.assets.filter(a => a.raw && a.raw.done && a.raw.segs.length);
   if (!done.length) return toast('還沒有自動產生的字幕');
@@ -2265,6 +2328,7 @@ $('projName').onchange = () => { P.name = $('projName').value.trim() || '未命�
    鍵盤
    ========================================================= */
 window.addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229) return;
   const typing = e.target.matches('input:not([type=range]):not([type=checkbox]),textarea,select');
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'z') { if (typing && e.target.matches('input,textarea')) return; e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
