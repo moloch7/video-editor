@@ -1865,12 +1865,14 @@ function renderSubList(onlyMarks) {
     if (q && !s.text.includes(q)) return;
     const li = document.createElement('li'); li.dataset.k = k; li.dataset.sid = s.sid; li.dataset.iid = s.iid;
     const key = s.sid + '|' + s.iid;
-    li.innerHTML = `${textMode ? `<input type="checkbox" class="pick" aria-label="勾選" ${picked.has(key) ? 'checked' : ''}>` : ''}<button class="t" title="跳到這裡">${fmtShort(s.s)}</button><input value="${esc(s.text)}" aria-label="字幕文字">`;
+    li.innerHTML = `${textMode ? `<input type="checkbox" class="pick" aria-label="勾選" ${picked.has(key) ? 'checked' : ''}>` : ''}<button class="t" title="跳到這裡">${fmtShort(s.s)}</button><textarea rows="1" aria-label="字幕文字">${esc(s.text)}</textarea>`;
     if (textMode) li.style.gridTemplateColumns = 'auto auto minmax(0,1fr)';
     frag.append(li);
   });
-  ol.append(frag); markSubRows();
+  ol.append(frag); markSubRows(); fitSubRows(); lastHi = null; { const si = subAt(list, P.t); highlightSub(si >= 0 ? list[si] : null); }
 }
+// 字幕框自動長高，長句子會換行，不會被切掉
+function fitSubRows(only) { (only ? [only] : document.querySelectorAll('#subList textarea')).forEach(t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }); }
 function markSubRows() {
   document.querySelectorAll('#subList li.sel').forEach(li => li.classList.remove('sel'));
   if (sel && sel.kind === 'sub') { const li = document.querySelector(`#subList li[data-sid="${sel.sid}"][data-iid="${sel.iid}"]`); if (li) li.classList.add('sel'); }
@@ -1881,9 +1883,18 @@ function highlightSub(s) {
   document.querySelectorAll('#subList li.cur').forEach(li => li.classList.remove('cur'));
   if (!s) return;
   const li = document.querySelector(`#subList li[data-sid="${s.sid}"][data-iid="${s.iid}"]`);
-  if (li) { li.classList.add('cur'); if ($('subFollow').checked && playing && !document.querySelector('[data-pane=subs]').hidden) li.scrollIntoView({ block: 'nearest' }); }
+  if (!li) return;
+  li.classList.add('cur');
+  // 正在播放的那一行捲到清單中間；正在改字的時候不要亂跳
+  const pane = document.querySelector('[data-pane=subs]');
+  if (!$('subFollow').checked || pane.hidden || (document.activeElement && $('subList').contains(document.activeElement) && document.activeElement.matches('textarea'))) return;
+  let sc = li.parentElement; while (sc && sc !== document.body) { const o = getComputedStyle(sc).overflowY; if ((o === 'auto' || o === 'scroll') && sc.scrollHeight > sc.clientHeight) break; sc = sc.parentElement; }
+  if (!sc || sc === document.body) { li.scrollIntoView({ block: 'center', behavior: playing ? 'smooth' : 'auto' }); return; }
+  const r = li.getBoundingClientRect(), cr = sc.getBoundingClientRect();
+  const target = sc.scrollTop + (r.top - cr.top) - (sc.clientHeight / 2 - r.height / 2);
+  sc.scrollTo({ top: Math.max(0, target), behavior: playing ? 'smooth' : 'auto' });
 }
-function syncSubRow(s) { document.querySelectorAll(`#subList li[data-sid="${s.id}"] input`).forEach(i => { if (i !== document.activeElement) i.value = s.text; }); }
+function syncSubRow(s) { document.querySelectorAll(`#subList li[data-sid="${s.id}"] textarea`).forEach(i => { if (i !== document.activeElement) { i.value = s.text; fitSubRows(i); } }); }
 let textMode = false; const picked = new Set();
 function updatePicked() { $('teCount').textContent = picked.size ? '已勾選 ' + picked.size + ' 句' : '勾選要刪掉的句子（可以先搜尋）'; $('teCut').disabled = !picked.size; }
 $('textEdit').onchange = e => { textMode = e.target.checked; picked.clear(); $('textEditBar').hidden = !textMode; updatePicked(); renderSubList(); };
@@ -1905,20 +1916,21 @@ $('subList').addEventListener('click', e => {
   const li = e.target.closest('li'); if (!li) return; const s = tlSubs()[+li.dataset.k]; if (!s) return;
   if (e.target.classList.contains('t')) { setTime(s.s + 0.001, true); }
   select({ kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }, true); renderTimeline(); renderInspector(); markSubRows();
-  if (!playing && !e.target.matches('input')) setTime(s.s + 0.001, true);
+  if (!playing && !e.target.matches('input,textarea')) setTime(s.s + 0.001, true);
 });
-$('subList').addEventListener('focusin', e => { if (e.target.matches('input:not(.pick)')) { beginEdit(); const s = tlSubs()[+e.target.closest('li').dataset.k]; if (s && !playing) setTime(s.s + 0.001, true); } });
-$('subList').addEventListener('focusout', e => { if (e.target.matches('input:not(.pick)')) endEdit(); });
+$('subList').addEventListener('focusin', e => { if (e.target.matches('textarea')) { beginEdit(); const s = tlSubs()[+e.target.closest('li').dataset.k]; if (s && !playing) setTime(s.s + 0.001, true); } });
+$('subList').addEventListener('focusout', e => { if (e.target.matches('textarea')) endEdit(); });
 $('subList').addEventListener('input', e => {
   if (e.target.classList.contains('pick')) return;
   const li = e.target.closest('li'), s = tlSubs()[+li.dataset.k]; if (!s) return;
   const a = asset(s.aid), o = a.subs.find(x => x.id === s.sid); if (!o) return;
-  o.text = e.target.value; s.text = o.text; renderSubBlocks(); if (!playing) draw(); scheduleSave();
+  o.text = e.target.value.replace(/\n/g, ' '); s.text = o.text; fitSubRows(e.target); renderSubBlocks(); if (!playing) draw(); scheduleSave();
 });
 $('subList').addEventListener('keydown', e => {
   if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     const li = e.target.closest('li'), nx = e.key === 'ArrowUp' ? li.previousElementSibling : li.nextElementSibling;
-    if (nx) { e.preventDefault(); nx.querySelector('input:not(.pick)').focus(); }
+    if (e.key === 'Enter') e.preventDefault();
+    if (nx) { e.preventDefault(); nx.querySelector('textarea').focus(); }
   }
 });
 $('subSearch').oninput = () => renderSubList();
@@ -2039,6 +2051,7 @@ function switchTab(name) {
   document.querySelectorAll('.tabpane').forEach(p => p.hidden = p.dataset.pane !== name);
   if (name === 'props') { renderInspector.force = true; renderInspector(); }
   if (name === 'subs') renderSubList();
+  document.body.classList.toggle('subsmode', name === 'subs');
 }
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 function setEngine(e) { store.set('engine', e); $('engLocal').setAttribute('aria-pressed', e === 'local'); $('engApi').setAttribute('aria-pressed', e === 'api'); $('localBox').hidden = e !== 'local'; $('apiBox').hidden = e !== 'api'; }

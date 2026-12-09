@@ -570,3 +570,18 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .tplrow{display:flex!important;align-items:flex-start;gap:6px;margin:4px 0;line-height:1.5}
 .tplrow input{margin-top:4px}
 #tplList li.cur{border-color:var(--acc)}
+
+/* 字幕校稿：清單變寬、正在播放的那行明顯標示、長句子換行 */
+@media (min-width:901px){
+  body.subsmode .work{grid-template-columns:clamp(380px,32vw,520px) minmax(0,1fr) 290px}
+}
+.subhead{position:sticky;top:0;z-index:2;background:var(--panel);padding-bottom:4px;margin:0 -2px;padding-left:2px;padding-right:2px}
+.sublist li{grid-template-columns:auto minmax(0,1fr)!important;align-items:start;padding:4px 6px;border-left:3px solid transparent;transition:background .15s}
+.sublist .t{padding-top:7px}
+.sublist textarea{width:100%;resize:none;overflow:hidden;min-height:0;padding:5px 8px;font:15px/1.5 "Noto Sans TC",system-ui,sans-serif;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--ink);display:block}
+.sublist textarea:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 2px rgba(233,165,74,.25)}
+.sublist li.cur{background:color-mix(in srgb,var(--acc) 16%,transparent);border-left-color:var(--acc)}
+.sublist li.cur .t{color:var(--acc);font-weight:700}
+.sublist li.cur textarea{border-color:var(--acc);font-weight:700}
+.subhead{top:-14px;margin-top:-14px;padding-top:14px}
+.sublist .t{min-width:60px;text-align:left}
