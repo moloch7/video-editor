@@ -565,3 +565,8 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .swatch{width:18px;height:18px;border-radius:4px;border:1px solid #fff6;display:inline-block}
 .keypick canvas{width:100%;max-width:300px;border-radius:6px;cursor:crosshair}
 .keypick[hidden]{display:none}
+
+/* 工作室範本 */
+.tplrow{display:flex!important;align-items:flex-start;gap:6px;margin:4px 0;line-height:1.5}
+.tplrow input{margin-top:4px}
+#tplList li.cur{border-color:var(--acc)}

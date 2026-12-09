@@ -1080,7 +1080,13 @@ $('undoBtn').onclick = undo; $('redoBtn').onclick = redo;
    選取 + 屬性面板
    ========================================================= */
 let sel = null;
-function select(s, silent) { sel = s; if (!silent) { renderTimeline(); renderInspector(); renderSubList(true); } }
+function select(s, silent) {
+  const changedSel = JSON.stringify(s) !== JSON.stringify(sel);
+  sel = s;
+  // 換選別的東西時，就算文字框還在打字中也要換成新的屬性面板
+  if (changedSel) { const ae = document.activeElement; if (ae && ae.matches && ae.matches('input,textarea') && inspectorHost().contains(ae)) ae.blur(); renderInspector.force = true; }
+  if (!silent) { renderTimeline(); renderInspector(); renderSubList(true); }
+}
 function inspectorHost() { return matchMedia('(max-width:900px)').matches ? document.querySelector('[data-pane=props]') : $('inspector'); }
 function renderInspector() {
   // 重畫屬性面板時，記住捲到哪裡，不要每按一下就跳回最上面
@@ -2409,6 +2415,195 @@ async function createProject() {
   await saveNow(); await flushCloud(); const carry = teardown(); await openProject(newProject(), carry); await saveNow();
   $('projDlg').close(); toast('已開新專案，先從「素材」加入影片'); switchTab('media');
 }
+/* =========================================================
+   工作室範本：存下片頭、片尾、浮水印、調色、轉場、字幕、音樂等設定，
+   之後丟新影片進來一鍵完成
+   ========================================================= */
+const tplGet = async () => (await DB.get('tpls')) || [];
+const tplPut = list => DB.put('tpls', list);
+const tplFiles = new Map();   // 這次工作階段手動選過的片頭／片尾／音樂檔
+let tplSel = null;
+const isTitle = it => it && it.type === 'title';
+function contentClips() { // 去掉片頭片尾以外的影片段
+  return P.main.filter(x => x.type === 'clip' || x.type === 'image');
+}
+function openTpl(tab) {
+  $('tplDlg').showModal(); tplTab(tab || 'use');
+}
+function tplTab(t) {
+  $('tplTabs').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t));
+  $('tplUse').hidden = t !== 'use'; $('tplSave').hidden = t !== 'save';
+  if (t === 'use') renderTplList(); else renderTplSave();
+}
+$('tplTabs').onclick = e => { const b = e.target.closest('button'); if (b) tplTab(b.dataset.t); };
+$('tplClose').onclick = $('tplClose2').onclick = () => $('tplDlg').close();
+$('pmTpl').onclick = () => openTpl('use');
+$('emptyTpl').onclick = () => openTpl('use');
+
+/* ---------- 存成範本 ---------- */
+function describeEdge(it) {
+  if (!it) return '';
+  if (isTitle(it)) return '文字頁「' + String(it.text || '').split('\n')[0].slice(0, 16) + '」';
+  const a = asset(it.assetId); return (it.type === 'image' ? '圖片「' : '影片「') + (a ? a.name : '') + '」';
+}
+function renderTplSave() {
+  const m = P.main, first = m[0], last = m.length > 1 ? m[m.length - 1] : null;
+  const colorFrom = m.find((x, i) => (x.type === 'clip' || x.type === 'image') && x.color && hasColor(x.color) && !(i === 0 && m.length > 1));
+  const trFrom = m.find((x, i) => i > 0 && x.trans && x.trans.type !== 'none');
+  const mus = P.music[0], ma = mus && asset(mus.assetId);
+  const rows = [
+    ['intro', first && m.length > 1 ? '片頭：第一段 ' + describeEdge(first) : '', !!first, false],
+    ['outro', last ? '片尾：最後一段 ' + describeEdge(last) : '', !!last, false],
+    ['logo', P.logo ? '浮水印 Logo' + (P.logo.key && P.logo.key.on ? '（含藍幕去背設定）' : '') : '', !!P.logo, true],
+    ['color', colorFrom ? '調色：' + colorDesc(colorFrom.color) : '', !!colorFrom, true],
+    ['trans', trFrom ? '影片之間的轉場：' + (TRANSITIONS.find(t => t[0] === trFrom.trans.type) || [, ''])[1] + ' ' + (trFrom.trans.dur || 0.6) + ' 秒' : '', !!trFrom, true],
+    ['subs', '字幕樣式，並自動產生字幕', true, true],
+    ['music', ma ? '背景音樂「' + ma.name + '」（音量 ' + Math.round((mus.volume ?? 0.35) * 100) + '%）' : '', !!ma, true],
+    ['frame', '畫面比例 ' + (P.ratio === 'orig' ? '原比例' : P.ratio) + (P.endFade ? '、結尾淡出 ' + P.endFade + ' 秒' : ''), true, true],
+  ];
+  $('tplPick').innerHTML = '<label>要存進範本的步驟</label>' + rows.filter(r => r[1]).map(([k, txt, ok, def]) => `<label class="chk tplrow"><input type="checkbox" data-k="${k}" ${ok && (def || (k === 'intro' && isTitle(first)) ) ? 'checked' : ''}> ${esc(txt)}</label>`).join('') +
+    '<p class="hint">片頭、片尾如果是影片檔，下次會需要讀取那個檔案（電腦版 Chrome 會記住，可能會問你一次允許）。</p>';
+  $('tplName').value = $('tplName').value || (P.name && P.name !== '未命名專案' ? P.name + ' 範本' : '我的工作室範本');
+  $('tplSaveGo').onclick = async () => {
+    const on = k => { const c = $('tplPick').querySelector(`[data-k=${k}]`); return c && c.checked; };
+    const name = $('tplName').value.trim() || '我的工作室範本', id = uid();
+    const edge = async (it, key) => {
+      if (isTitle(it)) return { kind: 'title', item: { ...JSON.parse(JSON.stringify(it)), id: undefined, trans: it.trans || null } };
+      const a = asset(it.assetId); if (!a) return null;
+      const h = handles.get(a.id); if (h) await DB.put('tplh:' + id + ':' + key, h);
+      return { kind: it.type, name: a.name, size: a.size, item: { ...JSON.parse(JSON.stringify(it)), id: undefined, assetId: undefined } };
+    };
+    const tpl = { id, name, created: Date.now() };
+    if (on('intro')) tpl.intro = await edge(first, 'intro');
+    if (on('outro')) tpl.outro = await edge(last, 'outro');
+    if (on('logo') && P.logo) tpl.logo = JSON.parse(JSON.stringify(P.logo));
+    if (on('color') && colorFrom) tpl.color = { ...colorFrom.color };
+    if (on('trans') && trFrom) tpl.trans = { ...trFrom.trans };
+    if (on('subs')) { tpl.subStyle = JSON.parse(JSON.stringify(P.subStyle || {})); tpl.autoSubs = true; }
+    if (on('music') && ma) { const h = handles.get(ma.id); if (h) await DB.put('tplh:' + id + ':music', h); tpl.music = { name: ma.name, size: ma.size, volume: mus.volume ?? 0.35, duck: mus.duck !== false, duckLevel: mus.duckLevel ?? 0.25, fadeIn: mus.fadeIn ?? 2, fadeOut: mus.fadeOut ?? 3 }; }
+    if (on('frame')) { tpl.ratio = P.ratio; tpl.endFade = P.endFade || 0; }
+    const list = await tplGet(), i = list.findIndex(x => x.name === name);
+    if (i >= 0) { if (!await ask('已經有範本「' + name + '」，要覆蓋嗎？', '覆蓋')) return; list[i] = tpl; } else list.unshift(tpl);
+    await tplPut(list); toast('已存成範本「' + name + '」'); tplSel = id; tplTab('use');
+  };
+}
+
+/* ---------- 用範本 ---------- */
+async function edgeFile(tpl, key) {
+  if (tplFiles.has(tpl.id + ':' + key)) return tplFiles.get(tpl.id + ':' + key);
+  const h = await DB.get('tplh:' + tpl.id + ':' + key); if (!h) return null;
+  try { if ((await h.queryPermission({ mode: 'read' })) === 'granted') { const f = await h.getFile(); return [f, h]; } } catch (e) {}
+  return null;
+}
+async function renderTplList() {
+  const list = await tplGet(), ul = $('tplList'); ul.textContent = '';
+  if (!list.length) { ul.innerHTML = '<li class="hint" style="display:block">還沒有範本。先剪好一支，再到「把目前專案存成範本」。</li>'; $('tplSteps').textContent = ''; $('tplGo').disabled = true; $('tplNote').textContent = ''; return; }
+  if (!list.some(t => t.id === tplSel)) tplSel = list[0].id;
+  list.forEach(t => {
+    const li = document.createElement('li'); li.className = t.id === tplSel ? 'cur' : '';
+    li.innerHTML = `<div class="nm">${esc(t.name)}</div><div class="meta">${fmtWhen(t.created)} 建立</div><div class="acts"><button class="btn sm${t.id === tplSel ? ' primary' : ''}" data-a="pick">${t.id === tplSel ? '已選' : '選這個'}</button><button class="btn sm danger" data-a="del">刪除</button></div>`;
+    li.querySelector('[data-a=pick]').onclick = () => { tplSel = t.id; renderTplList(); };
+    li.querySelector('[data-a=del]').onclick = async () => { if (!await ask('刪除範本「' + t.name + '」？', '刪除')) return; await tplPut(list.filter(x => x.id !== t.id)); for (const k of ['intro', 'outro', 'music']) DB.del('tplh:' + t.id + ':' + k); renderTplList(); };
+    ul.append(li);
+  });
+  const t = list.find(x => x.id === tplSel); renderTplSteps(t);
+}
+async function renderTplSteps(t) {
+  const box = $('tplSteps'), lines = [];
+  const need = [];
+  for (const [key, lab] of [['intro', '片頭'], ['outro', '片尾'], ['music', '背景音樂']]) {
+    const e = t[key]; if (!e) continue;
+    if (e.kind === 'title') { lines.push([key, `${lab}：文字頁「${esc(String(e.item.text || '').split('\n')[0].slice(0, 20))}」`]); continue; }
+    const got = await edgeFile(t, key), nm = esc(e.name);
+    if (got) lines.push([key, `${lab}：${nm} ✓`]);
+    else { lines.push([key, `${lab}：${nm} <button class="btn sm" data-need="${key}">找到檔案…</button>`]); need.push(key); }
+  }
+  if (t.logo) lines.push(['logo', '加上浮水印 Logo']);
+  if (t.color) lines.push(['color', '每段影片套用調色（' + esc(colorDesc(t.color)) + '）']);
+  if (t.trans) lines.push(['trans', '影片之間加轉場：' + esc((TRANSITIONS.find(x => x[0] === t.trans.type) || [, ''])[1]) + ' ' + (t.trans.dur || 0.6) + ' 秒']);
+  if (t.autoSubs) lines.push(['subs', '套用字幕樣式，並自動產生字幕']);
+  if (t.ratio) lines.push(['frame', '畫面比例 ' + (t.ratio === 'orig' ? '原比例' : t.ratio) + (t.endFade ? '、結尾淡出 ' + t.endFade + ' 秒' : '')]);
+  box.innerHTML = '<label>會自動做的步驟（可以取消勾選）</label>' + lines.map(([k, h]) => `<label class="chk tplrow"><input type="checkbox" data-k="${k}" checked> <span>${h}</span></label>`).join('');
+  box.querySelectorAll('[data-need]').forEach(b => b.onclick = async e => {
+    e.preventDefault(); const key = b.dataset.need, h = await DB.get('tplh:' + t.id + ':' + key);
+    try {
+      if (h && (await h.requestPermission({ mode: 'read' })) === 'granted') tplFiles.set(t.id + ':' + key, [await h.getFile(), h]);
+      else if (window.showOpenFilePicker) { const [nh] = await showOpenFilePicker({ multiple: false }); tplFiles.set(t.id + ':' + key, [await nh.getFile(), nh]); await DB.put('tplh:' + t.id + ':' + key, nh); }
+      else { const inp = document.createElement('input'); inp.type = 'file'; inp.onchange = () => { if (inp.files[0]) { tplFiles.set(t.id + ':' + key, [inp.files[0], null]); renderTplSteps(t); } }; inp.click(); return; }
+    } catch (err) { if (err.name !== 'AbortError') toast('沒辦法讀取：' + (err.message || err)); }
+    renderTplSteps(t);
+  });
+  $('tplNote').textContent = need.length ? '有些檔案這次還沒找到，可以先按「找到檔案…」；不找的話那一步會跳過。' : '';
+  $('tplGo').disabled = false;
+  $('tplGo').onclick = () => tplPickAndRun(t);
+}
+async function tplPickAndRun(t) {
+  const on = k => { const c = $('tplSteps').querySelector(`[data-k=${k}]`); return c ? c.checked : false; };
+  const opts = { intro: on('intro'), outro: on('outro'), music: on('music'), logo: on('logo'), color: on('color'), trans: on('trans'), subs: on('subs'), frame: on('frame') };
+  let fs = [], hs = null;
+  try {
+    if (window.showOpenFilePicker) { hs = await showOpenFilePicker({ multiple: true, types: [{ description: '影片或圖片', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.mts'], 'image/*': ['.jpg', '.jpeg', '.png', '.webp'] } }] }); fs = await Promise.all(hs.map(h => h.getFile())); }
+    else fs = await new Promise(res => { const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true; inp.accept = 'video/*,image/*'; inp.onchange = () => res([...inp.files]); inp.click(); });
+  } catch (e) { return; }
+  if (!fs.length) return;
+  $('tplDlg').close();
+  await runTemplate(t, opts, fs, hs);
+}
+async function runTemplate(t, o, fs, hs) {
+  // 1. 開新專案
+  await saveNow(); await flushCloud(); const carry = teardown();
+  const np = newProject(); const d = new Date(), p2 = n => String(n).padStart(2, '0');
+  np.name = t.name.replace(/\s*範本$/, '') + ' ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+  await openProject(np, carry); switchTab('media');
+  toast('⚡ 範本「' + t.name + '」：正在加入影片…', 4000);
+  // 2. 加入影片
+  await addFiles(fs, hs);
+  const newIds = new Set(P.main.map(x => x.id));
+  const done = [];
+  // 3. 片頭／片尾
+  const addEdge = async (key, atStart) => {
+    const e = t[key]; if (!e || !o[key]) return;
+    if (e.kind === 'title') { const it = { ...JSON.parse(JSON.stringify(e.item)), id: uid() }; if (atStart) P.main.unshift(it); else P.main.push(it); done.push(key === 'intro' ? '片頭' : '片尾'); return; }
+    const got = await edgeFile(t, key); if (!got) return;
+    const before = new Set(P.main.map(x => x.id));
+    await addFiles([got[0]], got[1] ? [got[1]] : null);
+    let it = P.main.find(x => !before.has(x.id));
+    if (!it) { const a = P.assets.find(x => x.name === got[0].name && x.size === got[0].size); if (a) { it = { id: uid(), type: a.isImage ? 'image' : 'clip', assetId: a.id, in: 0, out: a.duration, dur: 3 }; } else return; }
+    else P.main.splice(P.main.indexOf(it), 1);
+    Object.assign(it, { ...e.item, id: it.id, assetId: it.assetId });
+    if (it.type === 'clip') { const a = asset(it.assetId); if (a && it.out > a.duration) it.out = a.duration; }
+    if (atStart) P.main.unshift(it); else P.main.push(it);
+    done.push(key === 'intro' ? '片頭' : '片尾');
+  };
+  await addEdge('intro', true); await addEdge('outro', false);
+  // 4. 浮水印、調色、轉場、畫面
+  if (o.logo && t.logo) { P.logo = JSON.parse(JSON.stringify(t.logo)); done.push('浮水印'); }
+  if (o.color && t.color) { for (const x of P.main) if (newIds.has(x.id) && (x.type === 'clip' || x.type === 'image')) x.color = { ...t.color }; done.push('調色'); }
+  if (o.trans && t.trans) { P.main.forEach((x, i) => { if (i > 0) x.trans = { ...t.trans }; }); done.push('轉場'); }
+  if (o.frame && t.ratio) { P.ratio = t.ratio; P.endFade = t.endFade || 0; applyRatio(); done.push('畫面比例'); }
+  if (o.subs && t.subStyle) P.subStyle = JSON.parse(JSON.stringify(t.subStyle));
+  // 5. 背景音樂
+  if (o.music && t.music) {
+    const got = await edgeFile(t, 'music');
+    if (got) {
+      const before = P.music.length; await addFiles([got[0]], got[1] ? [got[1]] : null);
+      const m = P.music[P.music.length - 1];
+      if (m && P.music.length > before) { total = layout(); Object.assign(m, { start: 0, dur: total, volume: t.music.volume, duck: t.music.duck, duckLevel: t.music.duckLevel, fadeIn: t.music.fadeIn, fadeOut: t.music.fadeOut }); done.push('背景音樂'); }
+    }
+  }
+  commit(); changed(); autoZoom();
+  // 6. 自動字幕（只做這次加進來的影片）
+  let subsN = 0;
+  if (o.subs && t.autoSubs) {
+    const ids = [...new Set(P.main.filter(x => newIds.has(x.id) && x.type === 'clip').map(x => x.assetId))].filter(id => { const a = asset(id); return a && a.hasAudio; });
+    if (ids.length && store.get('engine', 'local') === 'api' && !$('apiKey').value.trim()) toast('字幕：雲端辨識要先到「設定」填 API 金鑰，這次先跳過', 5000);
+    else for (const id of ids) { const a = asset(id); if (!a.raw.done) { a.raw = a.raw || { segs: [], until: 0, done: false }; asrQueue.push(id); a._st = '排隊中…'; subsN++; } }
+    if (subsN) { renderAssets(); runAsr(); done.push('字幕（產生中）'); }
+  }
+  await saveNow();
+  toast('⚡ 完成：' + (done.length ? done.join('、') : '已加入影片') + (subsN ? '。字幕正在背景產生，可以先開始剪' : ''), 7000);
+}
+
 async function duplicateProject(id) {
   const data = id === P.id ? serialize() : await DB.get('proj:' + id); if (!data) return;
   data.id = uid(); data.name = (data.name || '專案') + '（複製）';

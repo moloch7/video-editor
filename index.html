@@ -55,6 +55,7 @@
     <div class="menu" id="projMenu" role="menu" hidden>
       <button role="menuitem" id="pmAll"><b>所有專案…</b><small>切換、複製、刪除、雲端同步</small></button>
       <button role="menuitem" id="pmNew"><b>＋ 新專案</b><small>從空白開始剪一支新影片</small></button>
+      <button role="menuitem" id="pmTpl"><b>⚡ 用工作室範本做新影片…</b><small>丟影片進去，片頭、浮水印、調色、字幕一鍵完成</small></button>
       <hr>
       <button role="menuitem" id="pmOpen"><b>讀入剪接進度檔…</b><small>打開 .qcut 檔，接著剪</small></button>
       <button role="menuitem" id="pmPack"><b>讀入打包資料夾…</b><small>連影片一起打開，不用重新選檔</small></button>
@@ -212,6 +213,7 @@
         <div id="emptyDesk" class="desk-only">
           <svg class="i" aria-hidden="true"><use href="#i-film"/></svg><strong>從左上「素材」加入影片開始剪接</strong>
           <button class="btn sm ghost" id="emptyOpen" type="button">或讀入剪接進度檔（.qcut）…</button>
+          <button class="btn sm ghost" id="emptyTpl" type="button">⚡ 用工作室範本做新影片…</button>
           <span>空白鍵播放 · S 切割 · Delete 刪除 · Ctrl+Z 復原</span>
         </div>
         <div id="emptyNew" class="mob-only">
@@ -460,6 +462,24 @@
   </div>
   <p class="hint">小提醒：參考畫面和你的畫面內容越像（同樣是桌面、手、作品），結果越準。算出來的數字都會填進調色欄位，可以再微調。</p>
   <div class="row end wrap"><button type="button" class="btn" id="refClose">關閉</button><button type="button" class="btn" id="refSave" disabled>存成我的調色</button><button type="button" class="btn" id="refAll" disabled>套用到全部</button><button type="button" class="btn primary" id="refApply" disabled>套用到這段</button></div>
+</dialog>
+
+<dialog id="tplDlg" class="dlg" style="width:min(620px,96vw)">
+  <h2>工作室範本</h2>
+  <div class="seg" id="tplTabs" style="margin-bottom:10px"><button data-t="use" aria-pressed="true">用範本做新影片</button><button data-t="save" aria-pressed="false">把目前專案存成範本</button></div>
+  <div id="tplUse">
+    <p class="hint">選一個範本，再選這次要剪的影片（可以一次選好幾支，會照檔名排序），Q Cut 會自動開一個新專案，把下面勾選的步驟全部做好。</p>
+    <ul class="cloudlist" id="tplList"></ul>
+    <div id="tplSteps"></div>
+    <p class="hint" id="tplNote"></p>
+    <div class="row end wrap"><button type="button" class="btn" id="tplClose">關閉</button><button type="button" class="btn primary" id="tplGo" disabled>選影片，一鍵完成…</button></div>
+  </div>
+  <div id="tplSave" hidden>
+    <p class="hint">先把一支影片剪成你要的樣子（片頭、浮水印、調色、轉場、字幕樣式…），再在這裡存成範本，以後新影片就能一鍵套用。</p>
+    <label>範本名字</label><input type="text" id="tplName" placeholder="例如：溱織教學影片">
+    <div id="tplPick"></div>
+    <div class="row end wrap"><button type="button" class="btn" id="tplClose2">關閉</button><button type="button" class="btn primary" id="tplSaveGo">存成範本</button></div>
+  </div>
 </dialog>
 
 <dialog id="askDlg" class="dlg" style="width:min(420px,92vw)">
