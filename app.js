@@ -1122,9 +1122,10 @@ function projectInspector(box) {
     <div class="row wrap"><button class="btn sm" id="allBlur">全部用模糊背景填滿</button><button class="btn sm" id="allCover">全部裁切填滿</button><button class="btn sm" id="allContain">全部完整顯示</button></div></div>
     <div class="sp" data-sub="b"><h3 style="margin-top:2px">Logo 浮水印</h3>
     ${P.logo ? `<div class="row"><img src="${P.logo.img}" alt="Logo" style="max-width:70px;max-height:50px;background:#0006;border-radius:6px;padding:4px"><button class="btn sm danger" id="lgDel">移除 Logo</button></div>
-      <label>位置</label><div class="chips" id="lgPos">${LOGO_POS.map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${P.logo.pos === k}">${n}</button>`).join('')}</div>
+      ${P.logo.keyed ? `<p class="hint" style="margin:4px 0">已自動去掉背景色 <span style="display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;background:${P.logo.keyed}"></span></p>` : ''}
+      <label>位置</label><div class="chips" id="lgPos">${(P.logo.rect ? [['orig', '照原圖位置'], ...LOGO_POS] : LOGO_POS).map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${P.logo.pos === k}">${n}</button>`).join('')}</div>
       ${slHtml('lgS', '大小', 4, 40, 0.5, P.logo.size || 12)}${slHtml('lgO', '透明度', 10, 100, 1, Math.round((P.logo.opacity ?? 0.85) * 100))}` : ''}
-    <button class="btn sm" id="lgUp">${P.logo ? '換一張 Logo' : '上傳 Logo 圖片'}</button><p class="hint">建議用去背的 PNG。整支影片都會顯示。</p>
+    <button class="btn sm" id="lgUp">${P.logo ? '換一張 Logo' : '上傳 Logo 圖片'}</button><p class="hint">整支影片都會顯示。去背的 PNG 最好；如果是單色背景（例如簡報匯出的藍底、白底），會自動去掉背景色。</p>
     <h3>結尾</h3>${slHtml('endF', '淡出到黑（秒）', 0, 5, 0.5, P.endFade || 0)}</div>
     <div class="sp" data-sub="c"><div class="row wrap"><button class="btn sm" id="pjOpen">我的專案…</button><button class="btn sm" id="pjExp">下載剪接進度檔</button></div>
     <p class="hint">${P.lastBackup ? '上次下載進度檔：' + fmtWhen(P.lastBackup) : '這個專案還沒下載過進度檔。'}<br>要換電腦接著剪：下載進度檔（.qcut），在另一台電腦的「我的專案」按「打開剪接進度檔」，再重新選一次影片檔。</p></div>
@@ -1572,15 +1573,57 @@ function ovInspector(box, ov) {
   $b('#oDel').onclick = deleteSel;
 }
 /* Logo 浮水印 */
+// 自動去背：四周幾乎都是同一個顏色（例如簡報匯出的藍底、綠底、白底）就把那個顏色去掉
+function keyOutBackground(c) {
+  const g = c.getContext('2d', { willReadFrequently: true }), W = c.width, H = c.height, im = g.getImageData(0, 0, W, H), d = im.data;
+  const px = (x, y) => (y * W + x) * 4;
+  // 已經有透明的就不動
+  let transp = 0; for (let x = 0; x < W; x += 4) { if (d[px(x, 0) + 3] < 250) transp++; if (d[px(x, H - 1) + 3] < 250) transp++; }
+  if (transp > W / 8) return null;
+  const border = [];
+  for (let x = 0; x < W; x += 3) border.push(px(x, 0), px(x, H - 1));
+  for (let y = 0; y < H; y += 3) border.push(px(0, y), px(W - 1, y));
+  const med = k => { const v = border.map(i => d[i + k]).sort((a, b) => a - b); return v[v.length >> 1]; };
+  const bg = [med(0), med(1), med(2)];
+  const dist = i => Math.hypot(d[i] - bg[0], d[i + 1] - bg[1], d[i + 2] - bg[2]);
+  if (border.filter(i => dist(i) < 30).length < border.length * 0.85) return null; // 背景不是單一顏色
+  const t1 = 28, t2 = 90;
+  for (let i = 0; i < d.length; i += 4) {
+    const a = Math.min(1, Math.max(0, (dist(i) - t1) / (t2 - t1)));
+    if (a <= 0) { d[i + 3] = 0; continue; }
+    if (a < 1) for (let k = 0; k < 3; k++) d[i + k] = Math.max(0, Math.min(255, (d[i + k] - bg[k] * (1 - a)) / a)); // 把背景色從邊緣、陰影裡扣掉
+    d[i + 3] = Math.round(a * 255);
+  }
+  g.putImageData(im, 0, 0);
+  return '#' + bg.map(v => v.toString(16).padStart(2, '0')).join('');
+}
+function cropToContent(c) {
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, W = c.width, H = c.height;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 3] > 10) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  const pad = Math.round(Math.max(W, H) * 0.004); x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+  const o = document.createElement('canvas'); o.width = x1 - x0 + 1; o.height = y1 - y0 + 1; o.getContext('2d').drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
+  return { canvas: o, rect: { x: x0 / W, y: y0 / H, w: o.width / W, h: o.height / H } };
+}
 async function setLogoFromFile(file) {
   if (!file) return toast('請先重新連結這張圖片');
   try {
-    const bm = await createImageBitmap(file), s = Math.min(1, 600 / Math.max(bm.width, bm.height));
-    const c = document.createElement('canvas'); c.width = Math.round(bm.width * s); c.height = Math.round(bm.height * s);
+    const bm = await createImageBitmap(file), s0 = Math.min(1, 1920 / Math.max(bm.width, bm.height));
+    let c = document.createElement('canvas'); c.width = Math.round(bm.width * s0); c.height = Math.round(bm.height * s0);
     c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
-    commit(); P.logo = { img: c.toDataURL('image/png'), pos: (P.logo && P.logo.pos) || 'tr', size: (P.logo && P.logo.size) || 12, opacity: (P.logo && P.logo.opacity) ?? 0.85 };
-    sel = null; changed(); toast('已設為 Logo，可以在右邊「專案設定」調整位置和大小');
-  } catch (e) { toast('這張圖片讀不出來'); }
+    const keyed = keyOutBackground(c);
+    // 整張畫面大小的浮水印（例如 16:9 簡報匯出）：去背後裁到 Logo 本身，並記住它原本在畫面上的位置
+    const fullFrame = c.width >= 640 && Math.abs(c.width / c.height - 16 / 9) < 0.08 || Math.abs(c.width / c.height - 9 / 16) < 0.05;
+    let rect = null;
+    if (keyed) { const r = cropToContent(c); if (r) { c = r.canvas; if (fullFrame) rect = r.rect; } }
+    const s = Math.min(1, 700 / Math.max(c.width, c.height)), o = document.createElement('canvas');
+    o.width = Math.round(c.width * s); o.height = Math.round(c.height * s); o.getContext('2d').drawImage(c, 0, 0, o.width, o.height);
+    commit();
+    P.logo = { img: o.toDataURL('image/png'), pos: rect ? 'orig' : (P.logo && P.logo.pos !== 'orig' && P.logo.pos) || 'tr', size: rect ? +(rect.w * 100).toFixed(1) : (P.logo && P.logo.size) || 12, opacity: rect ? 1 : (P.logo && P.logo.opacity) ?? 0.85, rect, keyed: keyed || null };
+    sel = null; changed();
+    toast(keyed ? (rect ? '已自動去掉背景色，並放在原圖設計的位置。可以在「專案設定 → Logo」調整' : '已自動去掉背景色，設為整支影片的浮水印') : '已設為整支影片的浮水印，可以在右邊「專案設定」調整位置和大小', 5000);
+  } catch (e) { console.warn(e); toast('這張圖片讀不出來'); }
 }
 /* ---------- 章節標記 ---------- */
 function addMarker() {

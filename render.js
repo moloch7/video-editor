@@ -383,6 +383,8 @@ export const LOGO_POS = [['tl', '左上'], ['tr', '右上'], ['bl', '左下'], [
 export function drawLogo(ctx, img, lg, W, H) {
   if (!img || !lg) return;
   const w = W * (lg.size || 12) / 100, h = w * (img.height / img.width), m = Math.min(W, H) * 0.035;
-  const pos = lg.pos || 'tr', x = pos[1] === 'l' ? m : W - m - w, y = pos[0] === 't' ? m : H - m - h;
+  const pos = lg.pos || 'tr';
+  let x = pos[1] === 'l' ? m : W - m - w, y = pos[0] === 't' ? m : H - m - h;
+  if (pos === 'orig' && lg.rect) { x = lg.rect.x * W; y = lg.rect.y * H; } // 照原圖設計的位置（大小用「大小」滑桿）
   ctx.save(); ctx.globalAlpha = lg.opacity ?? 0.85; ctx.drawImage(img, x, y, w, h); ctx.restore();
 }
