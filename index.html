@@ -106,29 +106,30 @@
     </section>
 
     <section class="tabpane" data-pane="subs" hidden>
-      <div class="subhead">
-      <div class="row">
-        <input id="subSearch" type="search" placeholder="搜尋字幕…" aria-label="搜尋字幕">
-      </div>
-      <div class="subtools">
-        <button class="btn sm" id="subAdd" title="在播放頭位置新增一句字幕">＋ 新增字幕</button>
-        <button class="btn sm" id="subImp">匯入 SRT</button>
-        <button class="btn sm" id="subSrt">下載 SRT</button>
-        <span class="grow"></span>
-        <label class="subgo">跳到第 <input type="number" id="subGo" min="1" inputmode="numeric" placeholder="#"> 句</label>
-      </div>
-      <div class="subtools">
-        <label class="chk"><input type="checkbox" id="subFollow" checked> 跟著播放</label>
-        <label class="chk desk-only"><input type="checkbox" id="subInsp"> 顯示右邊屬性區</label>
-      </div>
-      <label class="chk"><input type="checkbox" id="textEdit"> 用文字剪影片（勾選句子，影片一起刪）</label>
-      <div id="textEditBar" class="notice" hidden>
-        <span id="teCount">勾選要刪掉的句子</span>
-        <div class="row wrap" style="margin-top:6px"><button class="btn sm primary" id="teCut" disabled>刪掉勾選的句子</button><button class="btn sm" id="teClear">取消勾選</button></div>
-      </div>
       <p class="hint" id="subCount"></p>
-      </div>
       <ol id="subList" class="sublist"></ol>
+      <div class="subfoot">
+        <div id="textEditBar" class="notice" hidden>
+          <span id="teCount">勾選要刪掉的句子</span>
+          <div class="row wrap" style="margin-top:6px"><button class="btn sm primary" id="teCut" disabled>刪掉勾選的句子</button><button class="btn sm" id="teClear">取消勾選</button></div>
+        </div>
+        <div class="subbar">
+          <input id="subSearch" type="search" placeholder="🔍 搜尋" aria-label="搜尋字幕">
+          <label class="subgo">第 <input type="number" id="subGo" min="1" inputmode="numeric" placeholder="#" aria-label="跳到第幾句"> 句</label>
+          <label class="chk" title="播放時清單跟著捲動"><input type="checkbox" id="subFollow" checked> 跟著播</label>
+          <div class="mwrap">
+            <button class="btn sm" id="subMoreBtn" aria-haspopup="true" aria-expanded="false">更多 ▴</button>
+            <div class="menu up right" id="subMore" role="menu" hidden>
+              <button role="menuitem" id="subAdd"><b>＋ 新增字幕</b><small>在播放頭的位置新增一句</small></button>
+              <button role="menuitem" id="subImp"><b>匯入 SRT</b><small>放入已經有的字幕檔</small></button>
+              <button role="menuitem" id="subSrt"><b>下載 SRT</b><small>上傳 YouTube 用</small></button>
+              <hr>
+              <label class="menuchk"><input type="checkbox" id="textEdit"> 用文字剪影片（勾選句子，影片一起刪）</label>
+              <label class="menuchk desk-only"><input type="checkbox" id="subInsp"> 顯示右邊屬性區（調整字幕時間）</label>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="tabpane" data-pane="settings" hidden>

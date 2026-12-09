@@ -590,18 +590,12 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .subgo{display:inline-flex;align-items:center;gap:4px;font-size:13.5px;color:var(--mute);margin-left:auto}
 .subgo input{width:58px!important;padding:3px 6px!important;font-size:14px}
 
-/* 字幕校稿版面（電腦）：左半邊字幕從上到下整欄，右半邊影片＋時間軸 */
+/* 字幕校稿版面（電腦）：上半部左邊字幕、右邊影片，時間軸維持在下面 */
 @media (min-width:901px){
-  body.subsmode{grid-template-columns:minmax(380px,50%) minmax(0,1fr)}
-  body.subsmode > .top{grid-column:1/-1}
-  body.subsmode .work{display:contents}
-  body.subsmode .panel.left{grid-column:1;grid-row:2/5;min-height:0;border-right:1px solid var(--line)}
-  body.subsmode .stage{grid-column:2;grid-row:2}
+  body.subsmode .work{grid-template-columns:50% minmax(0,1fr) 0}
   body.subsmode .panel.right{display:none}
-  body.subsmode > .transport{grid-column:2;grid-row:3}
-  body.subsmode > .timeline{grid-column:2;grid-row:4}
-  body.subsmode.showinsp{grid-template-columns:minmax(360px,42%) minmax(0,1fr) 280px}
-  body.subsmode.showinsp .panel.right{display:block;grid-column:3;grid-row:2/5;min-height:0;overflow:auto;border-left:1px solid var(--line)}
+  body.subsmode.showinsp .work{grid-template-columns:42% minmax(0,1fr) 280px}
+  body.subsmode.showinsp .panel.right{display:block}
 }
 /* 字幕清單變緊湊，一次看得到更多行 */
 .subhead .row{margin:0 0 6px}
@@ -611,11 +605,20 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .sublist .n,.sublist .t{padding-top:4px}
 .subtools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px}
 .subtools .grow{flex:1}
-/* 校稿版面：右半邊的播放列空間比較小，按鈕只留圖示 */
-@media (min-width:901px){
-  body.subsmode .transport{gap:6px;padding:6px 8px;overflow:hidden}
-  body.subsmode .transport #splitBtn,body.subsmode .transport #delBtn,body.subsmode .transport #silBtn,body.subsmode .transport #fitBtn{font-size:0;gap:0;padding:6px}
-  body.subsmode .transport #splitBtn .i,body.subsmode .transport #delBtn .i,body.subsmode .transport #silBtn .i,body.subsmode .transport #fitBtn .i{width:17px;height:17px}
-  body.subsmode .transport .tc{font-size:13px;white-space:nowrap;flex:0 0 auto}
-  body.subsmode .transport .zoom input{width:80px}
-}
+
+/* 字幕工具列放在清單最下面，只佔一行 */
+[data-pane=subs]{display:flex;flex-direction:column;padding-bottom:0!important}
+[data-pane=subs][hidden]{display:none}
+[data-pane=subs] .sublist{flex:1;margin-top:0}
+.subfoot{position:sticky;bottom:0;z-index:3;background:var(--panel);border-top:1px solid var(--line);margin:0 -14px;padding:6px 10px 8px}
+.subbar{display:flex;align-items:center;gap:6px}
+.subbar #subSearch{flex:1 1 90px;min-width:70px;padding:4px 8px!important;font-size:14px;height:32px}
+.subbar .subgo{margin:0;white-space:nowrap}
+.subbar .chk{white-space:nowrap;font-size:13.5px;margin:0}
+.subbar .btn{white-space:nowrap}
+.menu .menuchk{display:flex;gap:8px;align-items:flex-start;padding:8px 12px;font-size:14px;cursor:pointer;line-height:1.4}
+.menu .menuchk:hover{background:var(--panel2)}
+#subCount{margin:0 0 4px;font-size:12.5px}
+.subhead{display:none}
+.menu.up.right{top:auto;left:auto;right:0;bottom:calc(100% + 6px)}
+@media (max-width:900px){#subMore{top:auto!important;bottom:calc(100% + 6px)!important}}

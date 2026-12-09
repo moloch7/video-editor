@@ -1934,6 +1934,7 @@ $('subList').addEventListener('keydown', e => {
   }
 });
 $('subSearch').oninput = () => renderSubList();
+menu('subMoreBtn', 'subMore');
 $('subInsp').checked = store.get('subInsp', '0') === '1'; document.body.classList.toggle('showinsp', $('subInsp').checked);
 $('subInsp').onchange = e => { store.set('subInsp', e.target.checked ? '1' : '0'); document.body.classList.toggle('showinsp', e.target.checked); renderInspector.force = true; renderInspector(); requestAnimationFrame(() => { fitSubRows(); draw(); }); };
 // 跳到第幾句：下次打開可以直接接著校稿
