@@ -576,7 +576,7 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
   body.subsmode .work{grid-template-columns:clamp(380px,32vw,520px) minmax(0,1fr) 290px}
 }
 .subhead{position:sticky;top:0;z-index:2;background:var(--panel);padding-bottom:4px;margin:0 -2px;padding-left:2px;padding-right:2px}
-.sublist li{grid-template-columns:auto minmax(0,1fr)!important;align-items:start;padding:4px 6px;border-left:3px solid transparent;transition:background .15s}
+.sublist li{grid-template-columns:auto auto minmax(0,1fr);align-items:start;padding:4px 6px;border-left:3px solid transparent;transition:background .15s}
 .sublist .t{padding-top:7px}
 .sublist textarea{width:100%;resize:none;overflow:hidden;min-height:0;padding:5px 8px;font:15px/1.5 "Noto Sans TC",system-ui,sans-serif;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--ink);display:block}
 .sublist textarea:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 2px rgba(233,165,74,.25)}
@@ -585,3 +585,9 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .sublist li.cur textarea{border-color:var(--acc);font-weight:700}
 .subhead{top:-14px;margin-top:-14px;padding-top:14px}
 .sublist .t{min-width:60px;text-align:left}
+.sublist li.tm{grid-template-columns:auto auto auto minmax(0,1fr)}
+.sublist .n{min-width:26px;padding-top:7px;text-align:right;font:600 12.5px ui-monospace,Menlo,Consolas,monospace;color:var(--mute);opacity:.85}
+.sublist li.cur .n{color:var(--acc);opacity:1}
+.sublist .t{min-width:52px}
+.subgo{display:inline-flex;align-items:center;gap:4px;font-size:13.5px;color:var(--mute);margin-left:auto}
+.subgo input{width:58px!important;padding:3px 6px!important;font-size:14px}

@@ -1865,8 +1865,8 @@ function renderSubList(onlyMarks) {
     if (q && !s.text.includes(q)) return;
     const li = document.createElement('li'); li.dataset.k = k; li.dataset.sid = s.sid; li.dataset.iid = s.iid;
     const key = s.sid + '|' + s.iid;
-    li.innerHTML = `${textMode ? `<input type="checkbox" class="pick" aria-label="勾選" ${picked.has(key) ? 'checked' : ''}>` : ''}<button class="t" title="跳到這裡">${fmtShort(s.s)}</button><textarea rows="1" aria-label="字幕文字">${esc(s.text)}</textarea>`;
-    if (textMode) li.style.gridTemplateColumns = 'auto auto minmax(0,1fr)';
+    li.innerHTML = `${textMode ? `<input type="checkbox" class="pick" aria-label="勾選" ${picked.has(key) ? 'checked' : ''}>` : ''}<span class="n" aria-label="第 ${k + 1} 句">${k + 1}</span><button class="t" title="跳到這裡">${fmtShort(s.s)}</button><textarea rows="1" aria-label="字幕文字">${esc(s.text)}</textarea>`;
+    if (textMode) li.classList.add('tm');
     frag.append(li);
   });
   ol.append(frag); markSubRows(); fitSubRows(); lastHi = null; { const si = subAt(list, P.t); highlightSub(si >= 0 ? list[si] : null); }
@@ -1934,6 +1934,17 @@ $('subList').addEventListener('keydown', e => {
   }
 });
 $('subSearch').oninput = () => renderSubList();
+// 跳到第幾句：下次打開可以直接接著校稿
+$('subGo').onchange = $('subGo').onkeydown = e => {
+  if (e.type === 'keydown' && e.key !== 'Enter') return;
+  const n = parseInt($('subGo').value), list = tlSubs(); if (!n || !list.length) return;
+  const k = Math.max(1, Math.min(list.length, n)) - 1, s = list[k];
+  if ($('subSearch').value) { $('subSearch').value = ''; renderSubList(); }
+  if (playing) pause();
+  setTime(s.s + 0.001, true);
+  const li = document.querySelector(`#subList li[data-k="${k}"]`);
+  if (li) { li.scrollIntoView({ block: 'center' }); const ta = li.querySelector('textarea'); setTimeout(() => ta && ta.focus(), 50); }
+};
 $('subAdd').onclick = () => {
   if (!P.main.length) return toast('時間軸是空的');
   const it = P.main[itemAt(P.t)];
