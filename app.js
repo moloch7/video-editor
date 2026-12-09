@@ -571,15 +571,37 @@ function applyRatio() {
   const [w, h] = dims(); if (screen.width !== w || screen.height !== h) { screen.width = w; screen.height = h; }
   fitViewer();
 }
+let pvZoom = store.get('pvZoom', 'fit');
 function fitViewer() {
   const st = document.querySelector('.stage'), vw = $('viewer');
   const [w, h] = dims();
+  if (document.fullscreenElement === vw || vw.classList.contains('pseudofs')) { vw.style.width = ''; vw.style.height = ''; return; }
+  const z = parseFloat(pvZoom);
+  st.classList.toggle('zoomed', !!z && !matchMedia('(max-width:900px)').matches);
+  if (z && !matchMedia('(max-width:900px)').matches) { // 固定比例：100% = 影片的一個像素對到螢幕的一個像素
+    const k = z / (window.devicePixelRatio || 1);
+    vw.style.aspectRatio = ''; vw.style.maxHeight = 'none'; vw.style.maxWidth = 'none'; vw.style.width = Math.round(w * k) + 'px'; vw.style.height = Math.round(h * k) + 'px'; return;
+  }
+  vw.style.maxHeight = ''; vw.style.maxWidth = '';
   if (matchMedia('(max-width:900px)').matches) { const mh = Math.round(innerHeight * 0.32), mw = (st.clientWidth || innerWidth) - 20, k = Math.min(mw / w, mh / h); vw.style.aspectRatio = ''; vw.style.maxHeight = ''; vw.style.width = Math.floor(w * k) + 'px'; vw.style.height = Math.floor(h * k) + 'px'; vw.style.margin = 'auto'; return; }
   const r = st.getBoundingClientRect(), aw = r.width - 24, ah = r.height - 24;
   const s = Math.min(aw / w, ah / h);
   vw.style.aspectRatio = ''; vw.style.width = Math.floor(w * s) + 'px'; vw.style.height = Math.floor(h * s) + 'px';
 }
 new ResizeObserver(fitViewer).observe(document.querySelector('.stage'));
+$('pvZoom').value = pvZoom;
+$('pvZoom').onchange = e => { pvZoom = e.target.value; store.set('pvZoom', pvZoom); fitViewer(); const st = document.querySelector('.stage'); requestAnimationFrame(() => { st.scrollLeft = (st.scrollWidth - st.clientWidth) / 2; st.scrollTop = (st.scrollHeight - st.clientHeight) / 2; }); };
+// 全螢幕預覽
+function toggleFull() {
+  const vw = $('viewer');
+  if (document.fullscreenElement || vw.classList.contains('pseudofs')) { if (document.fullscreenElement) document.exitFullscreen(); vw.classList.remove('pseudofs'); setTimeout(fitViewer, 50); return; }
+  if (vw.requestFullscreen) vw.requestFullscreen().catch(() => { vw.classList.add('pseudofs'); fitViewer(); });
+  else { vw.classList.add('pseudofs'); fitViewer(); if (!playing) draw(); } // iPhone Safari 不支援，就用整個視窗蓋住
+}
+$('pvFull').onclick = toggleFull; $('fsExit').onclick = toggleFull;
+$('fsPlay').onclick = () => playing ? pause() : play();
+document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('pvfs', !!document.fullscreenElement); setTimeout(() => { fitViewer(); if (!playing) draw(); }, 50); });
+$('viewer').addEventListener('dblclick', e => { if (!e.target.closest('.fsbar')) toggleFull(); });
 
 const fontsWanted = new Set();
 function needFont(css, text) {
@@ -685,6 +707,7 @@ function draw() {
   const [W, H] = dims();
   const cs = renderFrame(sctx, W, H, { ui: true });
   $('tcNow').textContent = fmtTC(P.t);
+  if (document.body.classList.contains('pvfs') || $('viewer').classList.contains('pseudofs')) { $('fsTc').textContent = fmtTC(P.t) + ' / ' + fmtTC(total); $('fsPlay').textContent = playing ? '❚❚' : '▶'; }
   placePlayhead();
   highlightSub(cs);
   if (!$('coverDlg').open) return; drawCoverPreview();
@@ -2383,7 +2406,8 @@ window.addEventListener('keydown', e => {
     case 'ArrowRight': e.preventDefault(); if (playing) pause(); setTime(P.t + (e.shiftKey ? 1 : 1 / fps), true); break;
     case 'Home': setTime(0, true); break;
     case 'End': setTime(total, true); break;
-    case 'Escape': select(null); break;
+    case 'Escape': if ($('viewer').classList.contains('pseudofs')) toggleFull(); else select(null); break;
+    case 'f': case 'F': toggleFull(); break;
   }
 });
 

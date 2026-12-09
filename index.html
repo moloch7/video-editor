@@ -227,8 +227,15 @@
   </aside>
 
   <section class="stage">
+    <div class="viewbar" id="viewBar">
+      <select id="pvZoom" aria-label="預覽大小" title="預覽畫面大小">
+        <option value="fit">符合視窗</option><option value="0.25">25%</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%（實際大小）</option><option value="2">200%</option>
+      </select>
+      <button type="button" class="ibtn" id="pvFull" title="全螢幕預覽（F）" aria-label="全螢幕預覽"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    </div>
     <div class="viewer" id="viewer">
       <canvas id="screen" width="1920" height="1080"></canvas>
+      <div class="fsbar" id="fsBar"><button type="button" class="ibtn" id="fsPlay" aria-label="播放／暫停">▶</button><span id="fsTc"></span><span class="grow"></span><span class="hint">空白鍵播放 · Esc 離開</span><button type="button" class="ibtn" id="fsExit" aria-label="離開全螢幕">✕</button></div>
       <div class="empty-hint" id="emptyHint">
         <div id="emptyDesk" class="desk-only">
           <svg class="i" aria-hidden="true"><use href="#i-film"/></svg><strong>從左上「素材」加入影片開始剪接</strong>
