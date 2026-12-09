@@ -572,9 +572,7 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 #tplList li.cur{border-color:var(--acc)}
 
 /* 字幕校稿：清單變寬、正在播放的那行明顯標示、長句子換行 */
-@media (min-width:901px){
-  body.subsmode .work{grid-template-columns:clamp(380px,32vw,520px) minmax(0,1fr) 290px}
-}
+
 .subhead{position:sticky;top:0;z-index:2;background:var(--panel);padding-bottom:4px;margin:0 -2px;padding-left:2px;padding-right:2px}
 .sublist li{grid-template-columns:auto auto minmax(0,1fr);align-items:start;padding:4px 6px;border-left:3px solid transparent;transition:background .15s}
 .sublist .t{padding-top:7px}
@@ -591,3 +589,33 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .sublist .t{min-width:52px}
 .subgo{display:inline-flex;align-items:center;gap:4px;font-size:13.5px;color:var(--mute);margin-left:auto}
 .subgo input{width:58px!important;padding:3px 6px!important;font-size:14px}
+
+/* 字幕校稿版面（電腦）：左半邊字幕從上到下整欄，右半邊影片＋時間軸 */
+@media (min-width:901px){
+  body.subsmode{grid-template-columns:minmax(380px,50%) minmax(0,1fr)}
+  body.subsmode > .top{grid-column:1/-1}
+  body.subsmode .work{display:contents}
+  body.subsmode .panel.left{grid-column:1;grid-row:2/5;min-height:0;border-right:1px solid var(--line)}
+  body.subsmode .stage{grid-column:2;grid-row:2}
+  body.subsmode .panel.right{display:none}
+  body.subsmode > .transport{grid-column:2;grid-row:3}
+  body.subsmode > .timeline{grid-column:2;grid-row:4}
+  body.subsmode.showinsp{grid-template-columns:minmax(360px,42%) minmax(0,1fr) 280px}
+  body.subsmode.showinsp .panel.right{display:block;grid-column:3;grid-row:2/5;min-height:0;overflow:auto;border-left:1px solid var(--line)}
+}
+/* 字幕清單變緊湊，一次看得到更多行 */
+.subhead .row{margin:0 0 6px}
+.subhead .chk{font-size:13.5px}
+.sublist li{padding:2px 6px;gap:6px}
+.sublist textarea{padding:3px 8px;font-size:15px;line-height:1.45}
+.sublist .n,.sublist .t{padding-top:4px}
+.subtools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px}
+.subtools .grow{flex:1}
+/* 校稿版面：右半邊的播放列空間比較小，按鈕只留圖示 */
+@media (min-width:901px){
+  body.subsmode .transport{gap:6px;padding:6px 8px;overflow:hidden}
+  body.subsmode .transport #splitBtn,body.subsmode .transport #delBtn,body.subsmode .transport #silBtn,body.subsmode .transport #fitBtn{font-size:0;gap:0;padding:6px}
+  body.subsmode .transport #splitBtn .i,body.subsmode .transport #delBtn .i,body.subsmode .transport #silBtn .i,body.subsmode .transport #fitBtn .i{width:17px;height:17px}
+  body.subsmode .transport .tc{font-size:13px;white-space:nowrap;flex:0 0 auto}
+  body.subsmode .transport .zoom input{width:80px}
+}

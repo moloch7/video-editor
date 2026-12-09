@@ -1934,6 +1934,8 @@ $('subList').addEventListener('keydown', e => {
   }
 });
 $('subSearch').oninput = () => renderSubList();
+$('subInsp').checked = store.get('subInsp', '0') === '1'; document.body.classList.toggle('showinsp', $('subInsp').checked);
+$('subInsp').onchange = e => { store.set('subInsp', e.target.checked ? '1' : '0'); document.body.classList.toggle('showinsp', e.target.checked); renderInspector.force = true; renderInspector(); requestAnimationFrame(() => { fitSubRows(); draw(); }); };
 // 跳到第幾句：下次打開可以直接接著校稿
 $('subGo').onchange = $('subGo').onkeydown = e => {
   if (e.type === 'keydown' && e.key !== 'Enter') return;
@@ -2063,6 +2065,7 @@ function switchTab(name) {
   if (name === 'props') { renderInspector.force = true; renderInspector(); }
   if (name === 'subs') renderSubList();
   document.body.classList.toggle('subsmode', name === 'subs');
+  requestAnimationFrame(() => { fitSubRows(); if (typeof fitStage === 'function') fitStage(); draw(); window.dispatchEvent(new Event('resize')); });
 }
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 function setEngine(e) { store.set('engine', e); $('engLocal').setAttribute('aria-pressed', e === 'local'); $('engApi').setAttribute('aria-pressed', e === 'api'); $('localBox').hidden = e !== 'local'; $('apiBox').hidden = e !== 'api'; }

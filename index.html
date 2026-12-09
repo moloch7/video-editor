@@ -110,12 +110,16 @@
       <div class="row">
         <input id="subSearch" type="search" placeholder="搜尋字幕…" aria-label="搜尋字幕">
       </div>
-      <div class="row wrap">
+      <div class="subtools">
         <button class="btn sm" id="subAdd" title="在播放頭位置新增一句字幕">＋ 新增字幕</button>
         <button class="btn sm" id="subImp">匯入 SRT</button>
         <button class="btn sm" id="subSrt">下載 SRT</button>
-        <label class="chk"><input type="checkbox" id="subFollow" checked> 跟著播放</label>
+        <span class="grow"></span>
         <label class="subgo">跳到第 <input type="number" id="subGo" min="1" inputmode="numeric" placeholder="#"> 句</label>
+      </div>
+      <div class="subtools">
+        <label class="chk"><input type="checkbox" id="subFollow" checked> 跟著播放</label>
+        <label class="chk desk-only"><input type="checkbox" id="subInsp"> 顯示右邊屬性區</label>
       </div>
       <label class="chk"><input type="checkbox" id="textEdit"> 用文字剪影片（勾選句子，影片一起刪）</label>
       <div id="textEditBar" class="notice" hidden>
