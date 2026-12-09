@@ -949,6 +949,11 @@ function subCtx(k) { // 找出這句字幕的原始資料、所在片段、前�
   const list = a.subs.slice().sort((x, y) => x.start - y.start), i = list.findIndex(x => x.id === s.sid);
   return { s, a, it, o: list[i], prev: list[i - 1], next: list[i + 1] };
 }
+// 點時間軸、預覽畫面時，先讓字幕文字框放開游標，這樣按空白鍵才會播放，不會變成打空格
+['timeline', 'viewer'].forEach(id => $(id).addEventListener('pointerdown', e => {
+  const ae = document.activeElement;
+  if (ae && ae !== document.body && ae.matches('input:not([type=range]):not([type=checkbox]),textarea') && !e.target.closest('input,textarea,select')) ae.blur();
+}, true));
 trackSubs.addEventListener('pointerdown', e => {
   if (e.button === 2) return;
   const el = e.target.closest('.sb');
