@@ -116,10 +116,10 @@ function tlMarkers() {
    復原 / 重做 + 自動儲存
    ========================================================= */
 const undoStack = [], redoStack = [];
-const snap = () => JSON.stringify({ main: P.main, music: P.music, overlays: P.overlays, markers: P.markers, logo: P.logo ? { ...P.logo, img: undefined } : null, endFade: P.endFade, subs: Object.fromEntries(P.assets.map(a => [a.id, a.subs || null])), ratio: P.ratio, subStyle: P.subStyle });
+const snap = () => JSON.stringify({ main: P.main, music: P.music, overlays: P.overlays, markers: P.markers, logo: P.logo ? { ...P.logo, img: undefined, raw: undefined } : null, endFade: P.endFade, subs: Object.fromEntries(P.assets.map(a => [a.id, a.subs || null])), ratio: P.ratio, subStyle: P.subStyle });
 function restore(s) {
   const o = JSON.parse(s); P.main = o.main; P.music = o.music || []; P.overlays = o.overlays || []; P.markers = o.markers || []; P.endFade = o.endFade || 0; P.ratio = o.ratio; P.subStyle = o.subStyle;
-  const img = P.logo && P.logo.img; P.logo = o.logo ? { ...o.logo, img: o.logo.img || img } : null; if (P.logo && !P.logo.img) P.logo = null;
+  const img = P.logo && P.logo.img, raw = P.logo && P.logo.raw; P.logo = o.logo ? { ...o.logo, img: o.logo.img || img, raw: o.logo.raw || raw } : null; if (P.logo && !P.logo.img) P.logo = null;
   for (const a of P.assets) if (a.id in o.subs) a.subs = o.subs[a.id];
 }
 let pendingSnap = null;
@@ -1121,11 +1121,16 @@ function projectInspector(box) {
     <h3>直式橫式互轉</h3><p class="hint">改了畫面比例後，選一種方式讓舊影片配合新比例：</p>
     <div class="row wrap"><button class="btn sm" id="allBlur">全部用模糊背景填滿</button><button class="btn sm" id="allCover">全部裁切填滿</button><button class="btn sm" id="allContain">全部完整顯示</button></div></div>
     <div class="sp" data-sub="b"><h3 style="margin-top:2px">Logo 浮水印</h3>
-    ${P.logo ? `<div class="row"><img src="${P.logo.img}" alt="Logo" style="max-width:70px;max-height:50px;background:#0006;border-radius:6px;padding:4px"><button class="btn sm danger" id="lgDel">移除 Logo</button></div>
-      ${P.logo.keyed ? `<p class="hint" style="margin:4px 0">已自動去掉背景色 <span style="display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;background:${P.logo.keyed}"></span></p>` : ''}
+    ${P.logo ? `<div class="row"><img src="${P.logo.img}" id="lgThumb" alt="Logo" class="lgthumb"><button class="btn sm danger" id="lgDel">移除 Logo</button></div>
+      ${P.logo.raw ? `<div class="keybox">
+        <label class="chk"><input type="checkbox" id="kOn" ${P.logo.key && P.logo.key.on ? 'checked' : ''}> <b>藍幕去背</b>（把背景顏色挖掉）</label>
+        ${P.logo.key && P.logo.key.on ? `<div class="keyrow"><span>要挖掉的顏色</span><span class="swatch" style="background:${P.logo.key.color || P.logo.keyed || '#3d4af5'}"></span><button class="btn sm" id="kPick">在原圖上點一下選顏色</button><button class="btn sm" id="kAuto">自動</button></div>
+        <div class="keypick" id="kPickBox" hidden><p class="hint" style="margin:0 0 4px">點原圖上的背景（例如藍色的地方）</p><canvas id="kRaw"></canvas></div>
+        ${slHtml('kTol', '去背強度', 0, 100, 1, P.logo.key.tol ?? 20)}${slHtml('kSoft', '邊緣柔和', 0, 100, 1, P.logo.key.soft ?? 100)}${slHtml('kSpill', '去殘色', 0, 100, 1, P.logo.key.spill ?? 70)}` : ''}
+      </div>` : ''}
       <label>位置</label><div class="chips" id="lgPos">${(P.logo.rect ? [['orig', '照原圖位置'], ...LOGO_POS] : LOGO_POS).map(([k, n]) => `<button class="chip" data-k="${k}" aria-pressed="${P.logo.pos === k}">${n}</button>`).join('')}</div>
       ${slHtml('lgS', '大小', 4, 40, 0.5, P.logo.size || 12)}${slHtml('lgO', '透明度', 10, 100, 1, Math.round((P.logo.opacity ?? 0.85) * 100))}` : ''}
-    <button class="btn sm" id="lgUp">${P.logo ? '換一張 Logo' : '上傳 Logo 圖片'}</button><p class="hint">整支影片都會顯示。去背的 PNG 最好；如果是單色背景（例如簡報匯出的藍底、白底），會自動去掉背景色。</p>
+    <button class="btn sm" id="lgUp">${P.logo ? '換一張 Logo' : '上傳 Logo 圖片'}</button><p class="hint">整支影片都會顯示。透明背景的 PNG 最好；藍底、綠底、白底這類單色背景會自動藍幕去背，也可以在上面手動調整。</p>
     <h3>結尾</h3>${slHtml('endF', '淡出到黑（秒）', 0, 5, 0.5, P.endFade || 0)}</div>
     <div class="sp" data-sub="c"><div class="row wrap"><button class="btn sm" id="pjOpen">我的專案…</button><button class="btn sm" id="pjExp">下載剪接進度檔</button></div>
     <p class="hint">${P.lastBackup ? '上次下載進度檔：' + fmtWhen(P.lastBackup) : '這個專案還沒下載過進度檔。'}<br>要換電腦接著剪：下載進度檔（.qcut），在另一台電腦的「我的專案」按「打開剪接進度檔」，再重新選一次影片檔。</p></div>
@@ -1139,6 +1144,23 @@ function projectInspector(box) {
     box.querySelectorAll('#lgPos button').forEach(b => b.onclick = () => { commit(); P.logo.pos = b.dataset.k; renderInspector.force = true; changed(); });
     bindRange(box.querySelector('#lgS'), v => P.logo.size = v, false, box.querySelector('#lgSV'), v => (+v).toFixed(1) + '%');
     bindRange(box.querySelector('#lgO'), v => P.logo.opacity = v / 100, false, box.querySelector('#lgOV'), pct);
+    if (P.logo.raw) {
+      const K = () => (P.logo.key = P.logo.key || { on: true, tol: 20, soft: 100, spill: 70 });
+      box.querySelector('#kOn').onchange = e => { commit(); K().on = e.target.checked; rekeyLogo().then(() => { renderInspector.force = true; renderInspector(); }); };
+      let q = 0; const live = () => { clearTimeout(q); q = setTimeout(rekeyLogo, 60); };
+      if (box.querySelector('#kTol')) {
+        bindRange(box.querySelector('#kTol'), v => { K().tol = v; live(); }, false, box.querySelector('#kTolV'), v => Math.round(v));
+        bindRange(box.querySelector('#kSoft'), v => { K().soft = v; live(); }, false, box.querySelector('#kSoftV'), v => Math.round(v));
+        bindRange(box.querySelector('#kSpill'), v => { K().spill = v; live(); }, false, box.querySelector('#kSpillV'), v => Math.round(v));
+        box.querySelector('#kAuto').onclick = () => { commit(); K().color = null; rekeyLogo().then(() => { K().color = P.logo.keyed; renderInspector.force = true; renderInspector(); }); };
+        box.querySelector('#kPick').onclick = async () => {
+          const pb = box.querySelector('#kPickBox'); pb.hidden = !pb.hidden; if (pb.hidden) return;
+          const raw = await rawCanvasOf(P.logo), cv = box.querySelector('#kRaw'), sc = Math.min(1, 300 / raw.width); cv.width = Math.round(raw.width * sc); cv.height = Math.round(raw.height * sc);
+          const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(raw, 0, 0, cv.width, cv.height);
+          cv.onclick = e => { const r = cv.getBoundingClientRect(), x = Math.round((e.clientX - r.left) / r.width * cv.width), y = Math.round((e.clientY - r.top) / r.height * cv.height); const p = g.getImageData(Math.min(cv.width - 1, x), Math.min(cv.height - 1, y), 1, 1).data; commit(); K().color = '#' + [p[0], p[1], p[2]].map(v => v.toString(16).padStart(2, '0')).join(''); rekeyLogo().then(() => { renderInspector.force = true; renderInspector(); toast('已改成挖掉這個顏色'); }); };
+        };
+      }
+    }
   }
   bindRange(box.querySelector('#endF'), v => P.endFade = v, false, box.querySelector('#endFV'), v => (+v).toFixed(1) + ' 秒');
   box.querySelectorAll('#ratioSeg button').forEach(b => b.onclick = () => { commit(); P.ratio = b.dataset.r; applyRatio(); changed(); });
@@ -1574,24 +1596,33 @@ function ovInspector(box, ov) {
 }
 /* Logo 浮水印 */
 // 自動去背：四周幾乎都是同一個顏色（例如簡報匯出的藍底、綠底、白底）就把那個顏色去掉
-function keyOutBackground(c) {
+function keyOutBackground(c, opt = {}) {
   const g = c.getContext('2d', { willReadFrequently: true }), W = c.width, H = c.height, im = g.getImageData(0, 0, W, H), d = im.data;
   const px = (x, y) => (y * W + x) * 4;
   // 已經有透明的就不動
   let transp = 0; for (let x = 0; x < W; x += 4) { if (d[px(x, 0) + 3] < 250) transp++; if (d[px(x, H - 1) + 3] < 250) transp++; }
-  if (transp > W / 8) return null;
+  if (transp > W / 8 && !opt.color) return null;
   const border = [];
   for (let x = 0; x < W; x += 3) border.push(px(x, 0), px(x, H - 1));
   for (let y = 0; y < H; y += 3) border.push(px(0, y), px(W - 1, y));
   const med = k => { const v = border.map(i => d[i + k]).sort((a, b) => a - b); return v[v.length >> 1]; };
-  const bg = [med(0), med(1), med(2)];
+  const bg = opt.color ? [1, 3, 5].map(k => parseInt(opt.color.slice(k, k + 2), 16)) : [med(0), med(1), med(2)];
   const dist = i => Math.hypot(d[i] - bg[0], d[i + 1] - bg[1], d[i + 2] - bg[2]);
-  if (border.filter(i => dist(i) < 30).length < border.length * 0.85) return null; // 背景不是單一顏色
-  const t1 = 28, t2 = 90;
+  if (!opt.color && border.filter(i => dist(i) < 30).length < border.length * 0.85) return null; // 背景不是單一顏色
+  const tol = opt.tol ?? 20, soft = opt.soft ?? 100, spill = opt.spill ?? 70;
+  const c0 = tol / 100 * 0.6 - 0.12, w = 0.05 + soft / 100 * 0.95, keep = 1 - spill / 100;
+  // 有顏色的背景（藍幕、綠幕…）：看「背景主色比其他顏色多出多少」來決定透明度，
+  // 陰影、反鋸齒邊緣裡混到的背景色也能扣乾淨，不會留下一圈藍藍的
+  const kc = bg.indexOf(Math.max(...bg)), oc = [0, 1, 2].filter(k => k !== kc), bgS = bg[kc] - Math.max(bg[oc[0]], bg[oc[1]]);
+  const colored = bgS > 50;
   for (let i = 0; i < d.length; i += 4) {
-    const a = Math.min(1, Math.max(0, (dist(i) - t1) / (t2 - t1)));
-    if (a <= 0) { d[i + 3] = 0; continue; }
-    if (a < 1) for (let k = 0; k < 3; k++) d[i + k] = Math.max(0, Math.min(255, (d[i + k] - bg[k] * (1 - a)) / a)); // 把背景色從邊緣、陰影裡扣掉
+    let a;
+    if (colored) a = (1 - (d[i + kc] - Math.max(d[i + oc[0]], d[i + oc[1]])) / bgS - c0) / w;
+    else a = (dist(i) - (10 + tol * 0.75)) / (8 + soft * 0.6);
+    a = Math.min(1, Math.max(0, a)); if (a < 0.06) a = 0; else if (a > 0.95) a = 1;
+    if (a === 0) { d[i + 3] = 0; continue; }
+    if (a < 1) for (let k = 0; k < 3; k++) d[i + k] = Math.max(0, Math.min(255, (d[i + k] - bg[k] * (1 - a)) / a));
+    if (colored) { const m = Math.max(d[i + oc[0]], d[i + oc[1]]); if (d[i + kc] > m) d[i + kc] = Math.round(m + (d[i + kc] - m) * keep); } // 去掉殘留的背景色光暈
     d[i + 3] = Math.round(a * 255);
   }
   g.putImageData(im, 0, 0);
@@ -1606,24 +1637,46 @@ function cropToContent(c) {
   const o = document.createElement('canvas'); o.width = x1 - x0 + 1; o.height = y1 - y0 + 1; o.getContext('2d').drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
   return { canvas: o, rect: { x: x0 / W, y: y0 / H, w: o.width / W, h: o.height / H } };
 }
+// 依照藍幕去背的設定，從原圖重新做出 Logo
+function processLogo(rawCanvas, key) {
+  let c = document.createElement('canvas'); c.width = rawCanvas.width; c.height = rawCanvas.height; c.getContext('2d').drawImage(rawCanvas, 0, 0);
+  let keyed = null, rect = null;
+  if (!key || key.on !== false) keyed = keyOutBackground(c, key || {});
+  const fullFrame = c.width >= 640 && Math.abs(c.width / c.height - 16 / 9) < 0.08 || Math.abs(c.width / c.height - 9 / 16) < 0.05;
+  if (keyed) { const r = cropToContent(c); if (r) { c = r.canvas; if (fullFrame) rect = r.rect; } }
+  const s = Math.min(1, 700 / Math.max(c.width, c.height)), o = document.createElement('canvas');
+  o.width = Math.max(1, Math.round(c.width * s)); o.height = Math.max(1, Math.round(c.height * s)); o.getContext('2d').drawImage(c, 0, 0, o.width, o.height);
+  return { img: o.toDataURL('image/png'), keyed, rect };
+}
+const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+async function rawCanvasOf(lg) { const im = await loadImg(lg.raw); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0); return c; }
 async function setLogoFromFile(file) {
   if (!file) return toast('請先重新連結這張圖片');
   try {
-    const bm = await createImageBitmap(file), s0 = Math.min(1, 1920 / Math.max(bm.width, bm.height));
-    let c = document.createElement('canvas'); c.width = Math.round(bm.width * s0); c.height = Math.round(bm.height * s0);
+    const bm = await createImageBitmap(file), s0 = Math.min(1, 1600 / Math.max(bm.width, bm.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bm.width * s0); c.height = Math.round(bm.height * s0);
     c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
-    const keyed = keyOutBackground(c);
-    // 整張畫面大小的浮水印（例如 16:9 簡報匯出）：去背後裁到 Logo 本身，並記住它原本在畫面上的位置
-    const fullFrame = c.width >= 640 && Math.abs(c.width / c.height - 16 / 9) < 0.08 || Math.abs(c.width / c.height - 9 / 16) < 0.05;
-    let rect = null;
-    if (keyed) { const r = cropToContent(c); if (r) { c = r.canvas; if (fullFrame) rect = r.rect; } }
-    const s = Math.min(1, 700 / Math.max(c.width, c.height)), o = document.createElement('canvas');
-    o.width = Math.round(c.width * s); o.height = Math.round(c.height * s); o.getContext('2d').drawImage(c, 0, 0, o.width, o.height);
+    const opaque = !keyOutBackground.hasAlpha(c), raw = opaque ? c.toDataURL('image/jpeg', 0.93) : c.toDataURL('image/png');
+    const r = processLogo(c, { on: true });
     commit();
-    P.logo = { img: o.toDataURL('image/png'), pos: rect ? 'orig' : (P.logo && P.logo.pos !== 'orig' && P.logo.pos) || 'tr', size: rect ? +(rect.w * 100).toFixed(1) : (P.logo && P.logo.size) || 12, opacity: rect ? 1 : (P.logo && P.logo.opacity) ?? 0.85, rect, keyed: keyed || null };
+    P.logo = { img: r.img, raw, key: { on: !!r.keyed, color: r.keyed || null, tol: 20, soft: 100, spill: 70 }, pos: r.rect ? 'orig' : (P.logo && P.logo.pos !== 'orig' && P.logo.pos) || 'tr', size: r.rect ? +(r.rect.w * 100).toFixed(1) : (P.logo && P.logo.size) || 12, opacity: r.rect ? 1 : (P.logo && P.logo.opacity) ?? 0.85, rect: r.rect, keyed: r.keyed };
     sel = null; changed();
-    toast(keyed ? (rect ? '已自動去掉背景色，並放在原圖設計的位置。可以在「專案設定 → Logo」調整' : '已自動去掉背景色，設為整支影片的浮水印') : '已設為整支影片的浮水印，可以在右邊「專案設定」調整位置和大小', 5000);
+    toast(r.keyed ? (r.rect ? '已自動藍幕去背，並放在原圖設計的位置。可以在「專案設定 → Logo」微調' : '已自動去掉背景色，設為整支影片的浮水印') : '已設為整支影片的浮水印，可以在右邊「專案設定」調整位置和大小', 5000);
   } catch (e) { console.warn(e); toast('這張圖片讀不出來'); }
+}
+keyOutBackground.hasAlpha = c => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4 * 7) if (d[i] < 250) return true; return false; };
+let logoJob = 0;
+async function rekeyLogo() {
+  if (!P.logo || !P.logo.raw) return;
+  const job = ++logoJob, raw = await rawCanvasOf(P.logo);
+  if (job !== logoJob) return;
+  const r = processLogo(raw, P.logo.key);
+  const wasOrig = P.logo.pos === 'orig';
+  P.logo.img = r.img; P.logo.keyed = r.keyed; P.logo.rect = r.rect || (wasOrig ? P.logo.rect : null);
+  if (wasOrig && r.rect) P.logo.size = +(r.rect.w * 100).toFixed(1);
+  if (!P.logo.rect && P.logo.pos === 'orig') P.logo.pos = 'tl';
+  const th = document.getElementById('lgThumb'); if (th) th.src = r.img;
+  changed();
 }
 /* ---------- 章節標記 ---------- */
 function addMarker() {
