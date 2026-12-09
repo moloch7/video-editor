@@ -630,3 +630,14 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .subrowtools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px}
 .subrowtools[hidden]{display:none}
 .subrowtools .hint{margin:0;font-size:13px}
+
+/* 時間軸字幕塊：可以拖曳、拉邊 */
+.sb{cursor:grab;touch-action:none;user-select:none}
+.sb .tx{pointer-events:none;display:block;overflow:hidden;text-overflow:ellipsis}
+.sb .h{position:absolute;top:0;bottom:0;width:6px;cursor:ew-resize;z-index:2}
+.sb .h.l{left:0}.sb .h.r{right:0}
+.sb:hover .h,.sb.sel .h{background:rgba(0,0,0,.18)}
+.sb.sel{outline:2px solid #fff;outline-offset:-1px;z-index:3}
+body.sbdrag,body.sbdrag *{cursor:grabbing!important}
+.menu.ctx{position:fixed;z-index:200}
+.menu button:disabled{opacity:.4;cursor:default}

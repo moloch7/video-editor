@@ -496,6 +496,16 @@
   </div>
 </dialog>
 
+<div class="menu ctx" id="sbMenu" role="menu" hidden>
+  <button role="menuitem" data-a="edit" data-need="sel"><b>改這句的文字</b><small>也可以在字幕塊上點兩下</small></button>
+  <button role="menuitem" data-a="copy" data-need="sel"><b>複製</b><kbd>Ctrl C</kbd></button>
+  <button role="menuitem" data-a="paste"><b>貼上到這裡</b><kbd>Ctrl V</kbd></button>
+  <button role="menuitem" data-a="dup" data-need="sel"><b>複製一份放在後面</b><kbd>Ctrl D</kbd></button>
+  <button role="menuitem" data-a="split" data-need="sel"><b>從這裡分成兩句</b></button>
+  <hr>
+  <button role="menuitem" data-a="del" data-need="sel"><b>刪除這句</b><kbd>Delete</kbd></button>
+</div>
+
 <dialog id="askDlg" class="dlg" style="width:min(420px,92vw)">
   <p id="askMsg" style="white-space:pre-line;margin:0 0 16px"></p>
   <div class="row end"><button type="button" class="btn" id="askNo">取消</button><button type="button" class="btn primary" id="askOk">確定</button></div>

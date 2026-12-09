@@ -800,7 +800,7 @@ function renderSubBlocks() {
     const s = list[k]; if (s.e < a || s.s > b) continue;
     if (++count > 600) break;
     const w = (s.e - s.s) * px;
-    html += `<div class="sb${sel && sel.kind === 'sub' && sel.sid === s.sid && sel.iid === s.iid ? ' sel' : ''}" data-k="${k}" style="left:${s.s * px}px;width:${Math.max(2, w - 1)}px">${w > 24 ? esc(s.text) : ''}</div>`;
+    html += `<div class="sb${sel && sel.kind === 'sub' && sel.sid === s.sid && sel.iid === s.iid ? ' sel' : ''}" data-k="${k}" style="left:${s.s * px}px;width:${Math.max(2, w - 1)}px" title="${esc(s.text)}">${w > 14 ? '<span class="h l"></span>' : ''}${w > 24 ? `<span class="tx">${esc(s.text)}</span>` : ''}${w > 14 ? '<span class="h r"></span>' : ''}</div>`;
   }
   trackSubs.innerHTML = html;
 }
@@ -879,12 +879,83 @@ function freeTrack(trackEl, cls, list, kind) {
 }
 freeTrack(trackMusic, 'mitem', () => P.music, 'music');
 freeTrack(trackOv, 'mitem', () => P.overlays, 'ov');
+/* ---------- 時間軸上的字幕塊：拖曳移動、拉邊調長短、複製貼上 ---------- */
+function subCtx(k) { // 找出這句字幕的原始資料、所在片段、前後句
+  const s = tlSubs()[k]; if (!s) return null;
+  const a = asset(s.aid), it = P.main.find(x => x.id === s.iid); if (!a || !it) return null;
+  const list = a.subs.slice().sort((x, y) => x.start - y.start), i = list.findIndex(x => x.id === s.sid);
+  return { s, a, it, o: list[i], prev: list[i - 1], next: list[i + 1] };
+}
 trackSubs.addEventListener('pointerdown', e => {
+  if (e.button === 2) return;
   const el = e.target.closest('.sb');
   if (!el) { select(null); scrubStart(e); return; }
-  const s = tlSubs()[+el.dataset.k]; if (!s) return;
-  select({ kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }); setTime(s.s + 0.001);
+  const k = +el.dataset.k, C = subCtx(k); if (!C) return;
+  e.preventDefault(); e.stopPropagation(); if (playing) pause();
+  const side = e.target.classList.contains('h') ? (e.target.classList.contains('l') ? 'l' : 'r') : 'm';
+  select({ kind: 'sub', aid: C.s.aid, sid: C.s.sid, iid: C.s.iid }, true); renderInspector(); markSubRows();
+  const x0 = e.clientX, o0 = { start: C.o.start, end: C.o.end }, sp0 = sp(C.it), len = o0.end - o0.start;
+  const lo = Math.max(C.prev ? C.prev.end : 0, C.it.in), hi = Math.min(C.next ? C.next.start : C.a.duration, C.it.out);
+  let moved = false;
+  const mv = ev => {
+    const dx = ev.clientX - x0; if (!moved && Math.abs(dx) < 3) return;
+    if (!moved) { moved = true; beginEdit(); document.body.classList.add('sbdrag'); }
+    let d = dx / px * sp0;
+    // 靠近播放頭時吸過去，比較好對齊
+    const snap = (src) => { const t = tlOf(C.it, src); return Math.abs(t - P.t) * px < 7 ? srcAt(C.it, P.t) : src; };
+    if (side === 'm') { let ns = clamp(o0.start + d, lo, hi - len); const sn = snap(ns); if (sn !== ns && sn >= lo && sn + len <= hi) ns = sn; else { const se = snap(ns + len); if (se !== ns + len && se - len >= lo && se <= hi) ns = se - len; } C.o.start = ns; C.o.end = ns + len; }
+    else if (side === 'l') C.o.start = clamp(snap(o0.start + d), lo, C.o.end - 0.1);
+    else C.o.end = clamp(snap(o0.end + d), C.o.start + 0.1, hi);
+    subsCache = null; renderSubBlocks(); if (!playing) { P.t = tlOf(C.it, side === 'r' ? C.o.end - 0.001 : C.o.start + 0.001); seekPreview(); placePlayhead(); }
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); document.body.classList.remove('sbdrag');
+    if (moved) { endEdit(); subRowsKey = ''; renderSubList(); renderInspector.force = true; renderInspector(); }
+    else setTime(C.s.s + 0.001);
+  };
+  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
 });
+trackSubs.addEventListener('dblclick', e => { // 點兩下：到字幕清單直接改字
+  const el = e.target.closest('.sb'); if (!el) return;
+  switchTab('subs'); const li = document.querySelector(`#subList li[data-k="${el.dataset.k}"]`);
+  if (li) { li.scrollIntoView({ block: 'center' }); li.querySelector('textarea').focus(); }
+});
+// 右鍵選單
+let subClip = null;
+function copySub() { if (!sel || sel.kind !== 'sub') return toast('先點選一句字幕'); const a = asset(sel.aid), o = a && a.subs.find(x => x.id === sel.sid); if (!o) return; subClip = { text: o.text, len: o.end - o.start }; toast('已複製這句字幕，到想放的位置按 Ctrl＋V（或右鍵 → 貼上）'); }
+function pasteSubAt(t) {
+  if (!subClip) return toast('還沒有複製字幕');
+  const i = itemAt(t), it = P.main[i]; if (!it || it.type !== 'clip') return toast('播放頭要在影片片段上才能貼字幕');
+  const a = asset(it.assetId); if (!a.subs) a.subs = [];
+  let st = srcAt(it, t), en = Math.min(st + subClip.len, it.out, a.duration);
+  const nx = a.subs.filter(x => x.start >= st - 0.001).sort((x, y) => x.start - y.start)[0]; if (nx && nx.start < en) en = nx.start;
+  if (a.subs.some(x => x.start < st && x.end > st)) return toast('這裡已經有字幕了，換個空的位置貼');
+  if (en - st < 0.1) return toast('這裡空間太小，放不下');
+  commit(); const ns = { id: uid(), start: st, end: en, text: subClip.text }; a.subs.push(ns); a.subs.sort((x, y) => x.start - y.start);
+  if (!a.raw || !a.raw.done) a.raw = { ...(a.raw || { segs: [] }), done: true, until: a.raw ? a.raw.until : 0 };
+  sel = { kind: 'sub', aid: a.id, sid: ns.id, iid: it.id }; subsCache = null; subRowsKey = ''; changed(); toast('已貼上');
+}
+function dupSub() { // 複製一份放在這句後面
+  if (!sel || sel.kind !== 'sub') return toast('先點選一句字幕');
+  const k = tlSubs().findIndex(x => x.sid === sel.sid && x.iid === sel.iid), C = subCtx(k); if (!C) return;
+  const len = C.o.end - C.o.start, room = (C.next ? C.next.start : Math.min(C.it.out, C.a.duration)) - C.o.end;
+  if (room < 0.15) return toast('後面沒有空位，先把下一句往後移一點');
+  commit(); const ns = { id: uid(), start: C.o.end, end: C.o.end + Math.min(len, room), text: C.o.text }; C.a.subs.push(ns); C.a.subs.sort((x, y) => x.start - y.start);
+  sel = { kind: 'sub', aid: C.a.id, sid: ns.id, iid: C.it.id }; subsCache = null; subRowsKey = ''; changed(); toast('已複製一份放在後面');
+}
+trackSubs.addEventListener('contextmenu', e => {
+  e.preventDefault(); const el = e.target.closest('.sb'), t = xToT(e.clientX);
+  if (el) { const s = tlSubs()[+el.dataset.k]; if (s) { sel = { kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }; renderSubBlocks(); renderInspector.force = true; renderInspector(); } }
+  const m = $('sbMenu'); m.dataset.t = t;
+  m.querySelectorAll('[data-need=sel]').forEach(b => b.disabled = !el); m.querySelector('[data-a=paste]').disabled = !subClip;
+  m.hidden = false; const r = m.getBoundingClientRect();
+  m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + 'px'; m.style.top = Math.max(8, Math.min(e.clientY, innerHeight - r.height - 8)) + 'px';
+});
+$('sbMenu').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return; const t = +$('sbMenu').dataset.t; $('sbMenu').hidden = true;
+  ({ copy: copySub, paste: () => pasteSubAt(t), dup: dupSub, split: () => { setTime(t, true); const s = sel && tlSubs().find(x => x.sid === sel.sid && x.iid === sel.iid); if (s) { const k = tlSubs().indexOf(s), txt = s.text; splitSub(k, Math.round(txt.length * clamp((t - s.s) / (s.e - s.s), 0.05, 0.95))); } }, edit: () => { switchTab('subs'); const s = sel && tlSubs().findIndex(x => x.sid === sel.sid && x.iid === sel.iid); const li = document.querySelector(`#subList li[data-k="${s}"]`); if (li) { li.scrollIntoView({ block: 'center' }); li.querySelector('textarea').focus(); } }, del: deleteSel })[b.dataset.a]();
+});
+document.addEventListener('pointerdown', e => { if (!$('sbMenu').hidden && !$('sbMenu').contains(e.target)) $('sbMenu').hidden = true; });
 
 function trimStart(e, it, side) {
   e.preventDefault(); e.stopPropagation(); if (playing) pause();
@@ -2199,6 +2270,9 @@ window.addEventListener('keydown', e => {
   if (mod && e.key.toLowerCase() === 'z') { if (typing && e.target.matches('input,textarea')) return; e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && e.key.toLowerCase() === 'y') { if (typing) return; e.preventDefault(); redo(); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveNow(); toast('已儲存'); return; }
+  if (mod && !typing && sel && sel.kind === 'sub' && e.key.toLowerCase() === 'c') { e.preventDefault(); copySub(); return; }
+  if (mod && !typing && e.key.toLowerCase() === 'v' && subClip) { e.preventDefault(); pasteSubAt(P.t); return; }
+  if (mod && !typing && sel && sel.kind === 'sub' && e.key.toLowerCase() === 'd') { e.preventDefault(); dupSub(); return; }
   if (typing || mod || e.altKey || document.querySelector('dialog[open]') || e.target.closest('.menu')) return;
   const fps = 30;
   switch (e.key) {
