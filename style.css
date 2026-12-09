@@ -626,3 +626,7 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 /* 很多句字幕時，畫面外的行先不排版，切換分頁、捲動都比較順 */
 .sublist li{content-visibility:auto;contain-intrinsic-size:auto 34px}
 .sublist textarea{field-sizing:content}
+
+.subrowtools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px}
+.subrowtools[hidden]{display:none}
+.subrowtools .hint{margin:0;font-size:13px}

@@ -1935,6 +1935,11 @@ $('subList').addEventListener('input', e => {
   o.text = e.target.value.replace(/\n/g, ' '); s.text = o.text; fitSubRows(e.target); renderSubBlocks(); if (!playing) draw(); scheduleSave();
 });
 $('subList').addEventListener('keydown', e => {
+  const ta = e.target; if (!ta.matches || !ta.matches('textarea')) return;
+  const k = +ta.closest('li').dataset.k;
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); endEdit(); splitSub(k, ta.selectionStart); return; }
+  if (e.key === 'Backspace' && ta.selectionStart === 0 && ta.selectionEnd === 0 && k > 0) { e.preventDefault(); endEdit(); mergeSub(k, -1); return; }
+  if (e.key === 'Delete' && ta.selectionStart === ta.value.length && ta.selectionEnd === ta.value.length) { e.preventDefault(); endEdit(); mergeSub(k, 1); return; }
   if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     const li = e.target.closest('li'), nx = e.key === 'ArrowUp' ? li.previousElementSibling : li.nextElementSibling;
     if (e.key === 'Enter') e.preventDefault();
@@ -1942,6 +1947,40 @@ $('subList').addEventListener('keydown', e => {
   }
 });
 $('subSearch').oninput = () => renderSubList();
+/* ---------- 合併／分開字幕 ---------- */
+let subFocusK = -1;
+const subRef = k => { const s = tlSubs()[k]; if (!s) return null; const a = asset(s.aid); const i = a && a.subs ? a.subs.findIndex(x => x.id === s.sid) : -1; return i < 0 ? null : { s, a, i, o: a.subs[i] }; };
+const joinText = (x, y) => { x = x.trimEnd(); y = y.trimStart(); return /[A-Za-z0-9.,!?]$/.test(x) && /^[A-Za-z0-9]/.test(y) ? x + ' ' + y : x + y; };
+function afterSubEdit(focusK, caret) {
+  subsCache = null; subRowsKey = ''; renderSubList(); renderSubBlocks(); changed(); if (!playing) draw();
+  const li = document.querySelector(`#subList li[data-k="${focusK}"]`), ta = li && li.querySelector('textarea');
+  if (ta) { ta.focus(); if (caret != null) ta.setSelectionRange(caret, caret); }
+}
+function mergeSub(k, dir) {
+  const A = subRef(dir < 0 ? k - 1 : k), B = subRef(dir < 0 ? k : k + 1);
+  if (!A || !B) return toast(dir < 0 ? '這是第一句，上面沒有可以合併的' : '這是最後一句，下面沒有可以合併的');
+  if (A.a.id !== B.a.id || B.i !== A.i + 1) return toast('這兩句在不同的影片片段，沒辦法合併');
+  commit();
+  const caret = A.o.text.trimEnd().length;
+  A.o.text = joinText(A.o.text, B.o.text); A.o.end = Math.max(A.o.end, B.o.end); A.a.subs.splice(B.i, 1);
+  afterSubEdit(dir < 0 ? k - 1 : k, caret); toast('已合併成一句');
+}
+function splitSub(k, pos) {
+  const R = subRef(k); if (!R) return;
+  const txt = R.o.text, a = txt.slice(0, pos).trimEnd(), b = txt.slice(pos).trimStart();
+  if (!a || !b) return toast('把游標放在要分開的字中間，再按「從游標分開」');
+  commit();
+  const t = R.o.start + (R.o.end - R.o.start) * Math.min(0.95, Math.max(0.05, pos / txt.length)); // 依字數比例分時間
+  const nu = { id: uid(), start: t, end: R.o.end, text: b };
+  R.o.end = t; R.o.text = a; R.a.subs.splice(R.i + 1, 0, nu);
+  afterSubEdit(k + 1, 0); toast('已分成兩句，時間依字數比例分配');
+}
+$('subList').addEventListener('focusin', e => { if (e.target.matches('textarea')) { subFocusK = +e.target.closest('li').dataset.k; $('subRowTools').hidden = false; } });
+$('subList').addEventListener('focusout', e => { setTimeout(() => { const ae = document.activeElement; if (!(ae && ($('subList').contains(ae) || $('subRowTools').contains(ae)))) $('subRowTools').hidden = true; }, 150); });
+$('subRowTools').addEventListener('mousedown', e => e.preventDefault()); // 按按鈕時不要讓文字框失去游標位置
+$('subMergeUp').onclick = () => subFocusK >= 0 && mergeSub(subFocusK, -1);
+$('subMergeDown').onclick = () => subFocusK >= 0 && mergeSub(subFocusK, 1);
+$('subSplit').onclick = () => { const ta = document.activeElement; if (subFocusK >= 0) splitSub(subFocusK, ta && ta.matches('textarea') ? ta.selectionStart : 0); };
 menu('subMoreBtn', 'subMore');
 $('subInsp').checked = store.get('subInsp', '0') === '1'; document.body.classList.toggle('showinsp', $('subInsp').checked);
 $('subInsp').onchange = e => { store.set('subInsp', e.target.checked ? '1' : '0'); document.body.classList.toggle('showinsp', e.target.checked); renderInspector.force = true; renderInspector(); requestAnimationFrame(() => { fitSubRows(); draw(); }); };

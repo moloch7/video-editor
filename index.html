@@ -113,6 +113,12 @@
           <span id="teCount">勾選要刪掉的句子</span>
           <div class="row wrap" style="margin-top:6px"><button class="btn sm primary" id="teCut" disabled>刪掉勾選的句子</button><button class="btn sm" id="teClear">取消勾選</button></div>
         </div>
+        <div class="subrowtools" id="subRowTools" hidden>
+          <span class="hint">這一句：</span>
+          <button type="button" class="btn sm" id="subMergeUp" title="和上一句合併（在句子最前面按 Backspace 也可以）">↥ 合併上一句</button>
+          <button type="button" class="btn sm" id="subMergeDown" title="和下一句合併（在句子最後面按 Delete 也可以）">↧ 合併下一句</button>
+          <button type="button" class="btn sm" id="subSplit" title="從游標的位置分成兩句（Ctrl／⌘ + Enter）">✂ 從游標分開</button>
+        </div>
         <div class="subbar">
           <input id="subSearch" type="search" placeholder="🔍 搜尋" aria-label="搜尋字幕">
           <label class="subgo">第 <input type="number" id="subGo" min="1" inputmode="numeric" placeholder="#" aria-label="跳到第幾句"> 句</label>
