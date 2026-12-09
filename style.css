@@ -622,3 +622,7 @@ body.trdrag .jn{opacity:1;transform:translateX(-50%) scale(1.25);box-shadow:0 0 
 .subhead{display:none}
 .menu.up.right{top:auto;left:auto;right:0;bottom:calc(100% + 6px)}
 @media (max-width:900px){#subMore{top:auto!important;bottom:calc(100% + 6px)!important}}
+
+/* 很多句字幕時，畫面外的行先不排版，切換分頁、捲動都比較順 */
+.sublist li{content-visibility:auto;contain-intrinsic-size:auto 34px}
+.sublist textarea{field-sizing:content}

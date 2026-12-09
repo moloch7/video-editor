@@ -1872,7 +1872,15 @@ function renderSubList(onlyMarks) {
   ol.append(frag); markSubRows(); fitSubRows(); lastHi = null; { const si = subAt(list, P.t); highlightSub(si >= 0 ? list[si] : null); }
 }
 // 字幕框自動長高，長句子會換行，不會被切掉
-function fitSubRows(only) { (only ? [only] : document.querySelectorAll('#subList textarea')).forEach(t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }); }
+// 新的 Chrome 會自己依內容長高（field-sizing），不用一行一行量，幾千句也很快
+const autoSizeCSS = CSS.supports && CSS.supports('field-sizing', 'content');
+function fitSubRows(only) {
+  if (autoSizeCSS) return;
+  const list = only ? [only] : [...document.querySelectorAll('#subList textarea')];
+  for (const t of list) t.style.height = 'auto';           // 先全部寫
+  const hs = list.map(t => t.scrollHeight);                 // 再一次全部讀
+  list.forEach((t, i) => t.style.height = hs[i] + 'px');    // 最後寫回，避免一直重排
+}
 function markSubRows() {
   document.querySelectorAll('#subList li.sel').forEach(li => li.classList.remove('sel'));
   if (sel && sel.kind === 'sub') { const li = document.querySelector(`#subList li[data-sid="${sel.sid}"][data-iid="${sel.iid}"]`); if (li) li.classList.add('sel'); }
@@ -2064,9 +2072,10 @@ function switchTab(name) {
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === name));
   document.querySelectorAll('.tabpane').forEach(p => p.hidden = p.dataset.pane !== name);
   if (name === 'props') { renderInspector.force = true; renderInspector(); }
-  if (name === 'subs') renderSubList();
+  const was = document.body.classList.contains('subsmode');
   document.body.classList.toggle('subsmode', name === 'subs');
-  requestAnimationFrame(() => { fitSubRows(); if (typeof fitStage === 'function') fitStage(); draw(); window.dispatchEvent(new Event('resize')); });
+  if (name === 'subs') renderSubList(true); // 字幕沒變就不用整個重畫
+  if (was !== (name === 'subs')) requestAnimationFrame(() => { window.dispatchEvent(new Event('resize')); draw(); });
 }
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 function setEngine(e) { store.set('engine', e); $('engLocal').setAttribute('aria-pressed', e === 'local'); $('engApi').setAttribute('aria-pressed', e === 'api'); $('localBox').hidden = e !== 'local'; $('apiBox').hidden = e !== 'api'; }
