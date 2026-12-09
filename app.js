@@ -951,10 +951,19 @@ trackSubs.addEventListener('pointerdown', e => {
   const up = () => {
     window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); document.body.classList.remove('sbdrag');
     if (moved) { endEdit(); subRowsKey = ''; renderSubList(); renderInspector.force = true; renderInspector(); }
-    else setTime(C.s.s + 0.001);
+    else { const t = xToT(e.clientX); setTime(t > C.s.s && t < C.s.e ? t : C.s.s + 0.001); revealSubRow(k); }
   };
   window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
 });
+// 點字幕塊：文字區跳到那一行並標示出來
+function revealSubRow(k) {
+  if (document.querySelector('[data-pane=subs]').hidden) switchTab('subs');
+  renderSubBlocks(); markSubRows();
+  const li = document.querySelector(`#subList li[data-k="${k}"]`); if (!li) return;
+  let sc = li.parentElement; while (sc && sc !== document.body) { const o = getComputedStyle(sc).overflowY; if ((o === 'auto' || o === 'scroll') && sc.scrollHeight > sc.clientHeight) break; sc = sc.parentElement; }
+  if (sc && sc !== document.body) { const r = li.getBoundingClientRect(), cr = sc.getBoundingClientRect(); sc.scrollTop += (r.top - cr.top) - (sc.clientHeight / 2 - r.height / 2); }
+  li.classList.remove('flash'); void li.offsetWidth; li.classList.add('flash');
+}
 trackSubs.addEventListener('dblclick', e => { // 點兩下：到字幕清單直接改字
   const el = e.target.closest('.sb'); if (!el) return;
   switchTab('subs'); const li = document.querySelector(`#subList li[data-k="${el.dataset.k}"]`);
@@ -993,7 +1002,7 @@ trackSubs.addEventListener('contextmenu', e => {
 });
 $('sbMenu').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return; const t = +$('sbMenu').dataset.t; $('sbMenu').hidden = true;
-  ({ copy: copySub, paste: () => pasteSubAt(t), dup: dupSub, split: () => { setTime(t, true); const s = sel && tlSubs().find(x => x.sid === sel.sid && x.iid === sel.iid); if (s) { const k = tlSubs().indexOf(s), txt = s.text; splitSub(k, Math.round(txt.length * clamp((t - s.s) / (s.e - s.s), 0.05, 0.95))); } }, edit: () => { switchTab('subs'); const s = sel && tlSubs().findIndex(x => x.sid === sel.sid && x.iid === sel.iid); const li = document.querySelector(`#subList li[data-k="${s}"]`); if (li) { li.scrollIntoView({ block: 'center' }); li.querySelector('textarea').focus(); } }, del: deleteSel })[b.dataset.a]();
+  ({ copy: copySub, paste: () => pasteSubAt(t), dup: dupSub, split: () => { const list = tlSubs(), k = sel ? list.findIndex(x => x.sid === sel.sid && x.iid === sel.iid) : -1, s = list[k]; if (!s) return; const tt = t > s.s + 0.05 && t < s.e - 0.05 ? t : (s.s + s.e) / 2; setTime(tt, true); splitSubAtTime(k, tt); }, edit: () => { switchTab('subs'); const s = sel && tlSubs().findIndex(x => x.sid === sel.sid && x.iid === sel.iid); const li = document.querySelector(`#subList li[data-k="${s}"]`); if (li) { li.scrollIntoView({ block: 'center' }); li.querySelector('textarea').focus(); } }, del: deleteSel })[b.dataset.a]();
 });
 document.addEventListener('pointerdown', e => { if (!$('sbMenu').hidden && !$('sbMenu').contains(e.target)) $('sbMenu').hidden = true; });
 
@@ -1110,7 +1119,31 @@ function addTitle() {
   if (matchMedia('(max-width:900px)').matches) switchTab('props');
   setTimeout(() => { const ta = document.querySelector('#inspector textarea, [data-pane=props] textarea'); if (ta && !matchMedia('(max-width:900px)').matches) { ta.focus(); ta.select(); } }, 50);
 }
-$('splitBtn').onclick = () => { if (playing) pause(); splitAt(P.t); };
+$('splitBtn').onclick = () => { if (playing) pause(); cutAtPlayhead(); };
+// 選到字幕塊時，「切割」是把這句字幕在播放頭分成兩句；否則切影片
+function cutAtPlayhead() {
+  if (sel && sel.kind === 'sub') {
+    const list = tlSubs(), k = list.findIndex(x => x.sid === sel.sid && x.iid === sel.iid), s = list[k];
+    if (s && P.t > s.s + 0.05 && P.t < s.e - 0.05) return splitSubAtTime(k, P.t);
+    if (s) return toast('播放頭要在這句字幕中間，才能把它切成兩句');
+  }
+  splitAt(P.t);
+}
+function splitSubAtTime(k, t) {
+  const C = subCtx(k); if (!C) return;
+  const txt = C.o.text, n = [...txt].length, chars = [...txt];
+  if (n < 2) return toast('這句只有一個字，沒辦法分開');
+  let pos = Math.round(n * clamp((t - C.s.s) / (C.s.e - C.s.s), 0, 1));
+  // 往附近的標點或空白靠，斷在比較自然的地方
+  for (let d = 0; d <= 3; d++) { if (/[，、。！？,.!? ]/.test(chars[pos + d - 1] || '')) { pos = pos + d; break; } if (/[，、。！？,.!? ]/.test(chars[pos - d - 1] || '')) { pos = pos - d; break; } }
+  pos = clamp(pos, 1, n - 1);
+  const a = chars.slice(0, pos).join('').replace(/[，、\s]+$/, ''), b = chars.slice(pos).join('').replace(/^[，、\s]+/, '');
+  commit();
+  const cut = srcAt(C.it, t), nu = { id: uid(), start: cut, end: C.o.end, text: b || a };
+  C.o.end = cut; C.o.text = a || b; C.a.subs.push(nu); C.a.subs.sort((x, y) => x.start - y.start);
+  sel = { kind: 'sub', aid: C.a.id, sid: nu.id, iid: C.it.id }; subsCache = null; subRowsKey = ''; changed();
+  toast('已在播放頭把字幕切成兩句，文字依位置分好了，可以再調整');
+}
 
 /* ---------- 自動剪停頓 ---------- */
 let silIds = null;
@@ -2341,7 +2374,7 @@ window.addEventListener('keydown', e => {
   const fps = 30;
   switch (e.key) {
     case ' ': e.preventDefault(); playing ? pause() : play(); break;
-    case 's': case 'S': if (playing) pause(); splitAt(P.t); break;
+    case 's': case 'S': if (playing) pause(); cutAtPlayhead(); break;
     case 't': case 'T': addTitle(); break;
     case 'x': case 'X': addOverlay(); break;
     case 'm': case 'M': addMarker(); break;

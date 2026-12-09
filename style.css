@@ -643,3 +643,7 @@ body.sbdrag,body.sbdrag *{cursor:grabbing!important}
 .menu button:disabled{opacity:.4;cursor:default}
 .rulebtns{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
 .rulebtns .hint{margin:4px 0 10px}
+
+.sublist li.sel{outline:2px solid #fff;outline-offset:-2px}
+@keyframes subflash{0%{background:color-mix(in srgb,var(--acc) 45%,transparent)}100%{background:transparent}}
+.sublist li.flash{animation:subflash 1.2s ease-out}
