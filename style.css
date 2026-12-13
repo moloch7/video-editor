@@ -675,3 +675,5 @@ body.sbdrag,body.sbdrag *{cursor:grabbing!important}
 .sgap{position:absolute;top:5px;bottom:5px;border-radius:5px;pointer-events:none;background:repeating-linear-gradient(45deg,rgba(242,201,76,.45) 0 6px,rgba(242,201,76,.15) 6px 12px);border:1.5px dashed #f2c94c}
 #subList li.warn textarea{box-shadow:inset 3px 0 0 #f2c94c;background:rgba(242,201,76,.10)}
 #subList li.warn .n::after{content:" ⚠";color:#d9a521}
+#subList li.rng textarea{background:rgba(90,160,255,.16);box-shadow:inset 3px 0 0 #5aa0ff}
+.sb.rng{outline:2px solid #5aa0ff;outline-offset:-1px;z-index:2}

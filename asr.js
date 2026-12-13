@@ -220,10 +220,18 @@ export async function redo(pcm, ranges, cfg, onp, signal, onStatus) {
       onp(k / ranges.length, k + 1, ranges.length);
       const a = Math.max(0, Math.round(ranges[k][0] * SR)), b = Math.min(pcm.len, Math.round(ranges[k][1] * SR));
       if (b - a < SR * 0.3) { out.push([]); continue; }
-      if (cfg.engine === 'api') {
-        const res = await apiChunk(wav(pcm.read(a, b)), cfg, signal, s => onStatus('伺服器忙碌，' + Math.round(s) + ' 秒後重試…'));
-        out.push(res.map(s => ({ start: a / SR + (+s.start || 0), end: s.end == null ? b / SR : Math.min(b / SR, a / SR + (+s.end)), text: s.text })));
-      } else out.push(await localPiece(pcm, a, b));
+      // 太長的範圍在停頓處切成 25 秒以內的小段
+      const parts = []; let p = a;
+      while (p < b) { let q = p + SR * 28 >= b ? b : findCut(pcm, p + SR * 25, SR * 8); if (q <= p + SR) q = Math.min(b, p + SR * 25); parts.push([p, q]); p = q; }
+      const got = [];
+      for (const [x, y] of parts) {
+        if (signal.aborted) throw abortErr();
+        if (cfg.engine === 'api') {
+          const res = await apiChunk(wav(pcm.read(x, y)), cfg, signal, s => onStatus('伺服器忙碌，' + Math.round(s) + ' 秒後重試…'));
+          got.push(...res.map(s => ({ start: x / SR + (+s.start || 0), end: s.end == null ? y / SR : Math.min(y / SR, x / SR + (+s.end)), text: s.text })));
+        } else got.push(...await localPiece(pcm, x, y));
+      }
+      out.push(got);
     }
   } finally { signal.removeEventListener('abort', stopper); }
   return out;

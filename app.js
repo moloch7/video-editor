@@ -519,11 +519,64 @@ async function checkSubs() {
   toast('已把字幕時間對齊聲音' + (n ? '。有 ' + n + ' 個地方用黃色標出來，按「下一個」逐一看' : '，沒有發現漏字'), 5000);
   if (n) { switchTab('subs'); gotoIssue(1); }
 }
-/* 重新辨識選取的這句：只抽這句前後的聲音，結果給你看過再決定要不要換 */
+/* 連續圈選：按住 Shift 點另一句 */
+let rng = null; // { from: 'sid|iid', to: 'sid|iid' }
+function rangeList() {
+  if (!rng) return null;
+  const list = tlSubs(), i = list.findIndex(x => x.sid + '|' + x.iid === rng.from), j = list.findIndex(x => x.sid + '|' + x.iid === rng.to);
+  if (i < 0 || j < 0 || i === j) return null;
+  return list.slice(Math.min(i, j), Math.max(i, j) + 1);
+}
+function setRange(to) {
+  if (!sel || sel.kind !== 'sub') return false;
+  rng = { from: sel.sid + '|' + sel.iid, to: to.sid + '|' + to.iid };
+  const L = rangeList(); if (!L) { rng = null; markRange(); return false; }
+  if (L.some(x => x.aid !== L[0].aid)) { rng = null; markRange(); toast('一次只能圈選同一支影片裡的句子'); return false; }
+  markRange(); toast('已圈選 ' + L.length + ' 句，按右鍵或「🎧 重新辨識」一起重聽'); return true;
+}
+function markRange() {
+  const L = rangeList(), keys = new Set((L || []).map(x => x.sid + '|' + x.iid));
+  document.querySelectorAll('#subList li').forEach(li => li.classList.toggle('rng', keys.has(li.dataset.sid + '|' + li.dataset.iid)));
+  trackSubs.querySelectorAll('.sb').forEach(el => { const s = tlSubs()[+el.dataset.k]; el.classList.toggle('rng', !!s && keys.has(s.sid + '|' + s.iid)); });
+  if (L) $('subRowTools').hidden = false;
+  const b = $('subRedo'); if (b) b.textContent = L ? '🎧 重新辨識（' + L.length + ' 句）' : '🎧 重新辨識';
+  const m = document.querySelector('#sbMenu [data-a=redo] b'); if (m) m.textContent = L ? '重新辨識圈選的 ' + L.length + ' 句' : '重新辨識這句';
+}
+/* 重新辨識選取的這句（或圈選的好幾句）：只抽那段的聲音，結果給你看過再決定要不要換 */
 let reCtrl = null;
+async function reRecognizeRange(L) {
+  const a = asset(L[0].aid); if (!a) return;
+  const olds = L.map(x => a.subs.find(o => o.id === x.sid)).filter(Boolean);
+  const s0 = Math.min(...olds.map(o => o.start)), e0 = Math.max(...olds.map(o => o.end));
+  if (e0 - s0 > 300) return toast('一次最多圈選 5 分鐘內的句子');
+  if (!files.has(a.id)) return toast('請先重新連結這支影片');
+  if (store.get('engine', 'local') === 'api' && !$('apiKey').value.trim()) { toast('雲端辨識要先到「設定」填 API 金鑰'); switchTab('settings'); return; }
+  reCtrl = new AbortController(); const t0 = Math.max(0, s0 - 0.3), t1 = e0 + 0.3;
+  toast('重新聽這 ' + olds.length + ' 句中…', 120000);
+  try {
+    const { pcm, base } = await loadRange(files.get(a.id), t0, t1, reCtrl.signal);
+    const [res] = await asrRedo(pcm, [[t0 - base, t1 - base]], asrCfg(), (p, k, n) => {}, reCtrl.signal, st => toast(st, 120000));
+    const segs = (res || []).map(g => ({ start: g.start + base, end: g.end + base, text: dedupeLoops(g.text) })).filter(g => (g.start + g.end) / 2 >= s0 - 0.2 && (g.start + g.end) / 2 <= e0 + 0.2);
+    const fresh = buildSubs(segs).map(x => ({ ...x, start: Math.max(s0 - 0.3, x.start), end: Math.min(e0 + 0.3, x.end) })).filter(x => x.end > x.start);
+    if (!fresh.length) { toast('重新聽了還是辨識不出字，可能是音樂或雜音', 4000); return; }
+    const cut = t => t.length > 160 ? t.slice(0, 160) + '…' : t;
+    const ot = olds.map(o => o.text).join('／'), nt = fresh.map(o => o.text).join('／');
+    if (ot === nt) { toast('重新辨識的結果跟現在一樣', 4000); return; }
+    if (!await ask('原本（' + olds.length + ' 句）：\n' + cut(ot) + '\n\n重新辨識（' + fresh.length + ' 句）：\n' + cut(nt) + '\n\n要把這段換成新的嗎？（換了之後可以按復原）', '換成新的')) { toast('保留原本的字'); return; }
+    commit();
+    const ids = new Set(olds.map(o => o.id));
+    a.subs = a.subs.filter(o => !ids.has(o.id)).concat(fresh).sort((p, q) => p.start - q.start);
+    if (a._env) alignSubs(a.subs.filter(o => o.end > s0 - 2 && o.start < e0 + 2), a._env, speechThr(a._env));
+    rng = null; sel = { kind: 'sub', aid: a.id, sid: fresh[0].id, iid: L[0].iid };
+    subsCache = null; subRowsKey = ''; changed(); renderSubList(); markRange(); if (!playing) draw();
+    toast('已換成新的辨識結果（' + fresh.length + ' 句）');
+  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('重新辨識失敗：' + e.message, 5000); } }
+  finally { reCtrl = null; }
+}
 async function reRecognize() {
-  if (!sel || sel.kind !== 'sub') return toast('先點選一句字幕');
   if (asrRunning || fillCtrl || reCtrl) return toast('正在辨識其他地方，等它做完再試');
+  const L = rangeList(); if (L) return reRecognizeRange(L);
+  if (!sel || sel.kind !== 'sub') return toast('先點選一句字幕');
   const a = asset(sel.aid), o = a && a.subs.find(x => x.id === sel.sid); if (!o) return;
   if (!files.has(a.id)) return toast('請先重新連結這支影片');
   if (store.get('engine', 'local') === 'api' && !$('apiKey').value.trim()) { toast('雲端辨識要先到「設定」填 API 金鑰'); switchTab('settings'); return; }
@@ -1005,7 +1058,7 @@ function renderSubBlocks() {
     html += `<div class="sb${sel && sel.kind === 'sub' && sel.sid === s.sid && sel.iid === s.iid ? ' sel' : ''}${why ? ' warn' : ''}" data-k="${k}" style="left:${s.s * px}px;width:${Math.max(2, w - 1)}px" title="${why ? '⚠ ' + why + '：' : ''}${esc(s.text)}">${w > 14 ? '<span class="h l"></span>' : ''}${w > 24 ? `<span class="tx">${esc(s.text)}</span>` : ''}${w > 14 ? '<span class="h r"></span>' : ''}</div>`;
   }
   trackSubs.innerHTML = html;
-  renderChkBar();
+  renderChkBar(); if (rng) markRange();
 }
 function placePlayhead() { $('playhead').style.left = (P.t * px) + 'px'; }
 function followPlayhead() {
@@ -1100,6 +1153,7 @@ trackSubs.addEventListener('pointerdown', e => {
   if (!el) { select(null); scrubStart(e); return; }
   const k = +el.dataset.k, C = subCtx(k); if (!C) return;
   e.preventDefault(); e.stopPropagation(); if (playing) pause();
+  if (e.shiftKey && sel && sel.kind === 'sub') { setRange(C.s); return; }
   const side = e.target.classList.contains('h') ? (e.target.classList.contains('l') ? 'l' : 'r') : 'm';
   select({ kind: 'sub', aid: C.s.aid, sid: C.s.sid, iid: C.s.iid }, true); renderInspector(); markSubRows();
   const x0 = e.clientX, o0 = { start: C.o.start, end: C.o.end }, sp0 = sp(C.it), len = o0.end - o0.start;
@@ -1162,7 +1216,7 @@ function dupSub() { // 複製一份放在這句後面
 }
 trackSubs.addEventListener('contextmenu', e => {
   e.preventDefault(); const el = e.target.closest('.sb'), t = xToT(e.clientX);
-  if (el) { const s = tlSubs()[+el.dataset.k]; if (s) { sel = { kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }; renderSubBlocks(); renderInspector.force = true; renderInspector(); } }
+  if (el) { const s = tlSubs()[+el.dataset.k]; if (s && rng && !(rangeList() || []).some(x => x.sid === s.sid && x.iid === s.iid)) { rng = null; markRange(); } if (s) { sel = { kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }; renderSubBlocks(); renderInspector.force = true; renderInspector(); } }
   const m = $('sbMenu'); m.dataset.t = t;
   m.querySelectorAll('[data-need=sel]').forEach(b => b.disabled = !el); m.querySelector('[data-a=paste]').disabled = !subClip;
   m.hidden = false; const r = m.getBoundingClientRect();
@@ -1394,7 +1448,7 @@ $('undoBtn').onclick = undo; $('redoBtn').onclick = redo;
 let sel = null;
 function select(s, silent) {
   const changedSel = JSON.stringify(s) !== JSON.stringify(sel);
-  sel = s;
+  sel = s; if (changedSel && rng) { rng = null; setTimeout(markRange, 0); }
   // 換選別的東西時，就算文字框還在打字中也要換成新的屬性面板
   if (changedSel) { const ae = document.activeElement; if (ae && ae.matches && ae.matches('input,textarea') && inspectorHost().contains(ae)) ae.blur(); renderInspector.force = true; }
   if (!silent) { renderTimeline(); renderInspector(); renderSubList(true); }
@@ -2186,7 +2240,7 @@ function renderSubList(onlyMarks) {
     { const r = issuesOf(asset(s.aid)), why = r && r.bad.get(s.sid); if (why) { li.classList.add('warn'); li.title = '⚠ ' + why; } }
     frag.append(li);
   });
-  ol.append(frag); markSubRows(); fitSubRows();
+  ol.append(frag); markSubRows(); fitSubRows(); if (rng) markRange();
   if (fk != null) { const t = ol.querySelector(`li[data-k="${fk}"] textarea`); if (t) { restoringFocus = true; t.focus({ preventScroll: true }); try { t.setSelectionRange(fs, fe); } catch (e) {} restoringFocus = false; } if (pane) pane.scrollTop = keepTop; } lastHi = null; { const si = subAt(list, P.t); highlightSub(si >= 0 ? list[si] : null); }
 }
 // 字幕框自動長高，長句子會換行，不會被切掉
@@ -2240,6 +2294,7 @@ $('subList').addEventListener('change', e => {
 $('subList').addEventListener('click', e => {
   if (e.target.classList.contains('pick')) return;
   const li = e.target.closest('li'); if (!li) return; const s = tlSubs()[+li.dataset.k]; if (!s) return;
+  if (e.shiftKey && sel && sel.kind === 'sub' && !(sel.sid === s.sid && sel.iid === s.iid)) { e.preventDefault(); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); setRange(s); return; }
   if (e.target.classList.contains('t')) { setTime(s.s + 0.001, true); }
   select({ kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }, true); renderTimeline(); renderInspector(); markSubRows();
   if (!playing && !e.target.matches('input,textarea')) setTime(s.s + 0.001, true);
@@ -2270,11 +2325,12 @@ $('subList').addEventListener('keydown', e => {
   }
 });
 $('subSearch').oninput = () => renderSubList();
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && rng) { rng = null; markRange(); } });
 $('chkNext').onclick = () => gotoIssue(1);
 $('chkPrev').onclick = () => gotoIssue(-1);
 $('chkOk').onclick = issueOk;
 $('chkFill').onclick = fillGaps;
-$('subRedo').onclick = () => { if (subFocusK >= 0) { const s = tlSubs()[subFocusK]; if (s) sel = { kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }; } reRecognize(); };
+$('subRedo').onclick = () => { if (!rangeList() && subFocusK >= 0) { const s = tlSubs()[subFocusK]; if (s) sel = { kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }; } reRecognize(); };
 $('subCheck').onclick = checkSubs;
 /* ---------- 合併／分開字幕 ---------- */
 let subFocusK = -1;
@@ -2305,7 +2361,7 @@ function splitSub(k, pos) {
   afterSubEdit(k + 1, 0); toast('已分成兩句，時間依字數比例分配');
 }
 $('subList').addEventListener('focusin', e => { if (e.target.matches('textarea')) { subFocusK = +e.target.closest('li').dataset.k; $('subRowTools').hidden = false; } });
-$('subList').addEventListener('focusout', e => { setTimeout(() => { const ae = document.activeElement; if (!(ae && ($('subList').contains(ae) || $('subRowTools').contains(ae)))) $('subRowTools').hidden = true; }, 150); });
+$('subList').addEventListener('focusout', e => { setTimeout(() => { const ae = document.activeElement; if (!(ae && ($('subList').contains(ae) || $('subRowTools').contains(ae))) && !rangeList()) $('subRowTools').hidden = true; }, 150); });
 $('subRowTools').addEventListener('mousedown', e => e.preventDefault()); // 按按鈕時不要讓文字框失去游標位置
 $('subMergeUp').onclick = () => subFocusK >= 0 && mergeSub(subFocusK, -1);
 $('subMergeDown').onclick = () => subFocusK >= 0 && mergeSub(subFocusK, 1);
