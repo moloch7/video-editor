@@ -107,6 +107,15 @@
 
     <section class="tabpane" data-pane="subs" hidden>
       <p class="hint" id="subCount"></p>
+      <div id="chkBar" class="chkbar" hidden>
+        <div id="chkText"></div>
+        <div class="row wrap">
+          <button class="btn sm primary" id="chkNext" title="跳到下一個黃色標示的地方">下一個 ›</button>
+          <button class="btn sm" id="chkPrev" title="上一個">‹</button>
+          <button class="btn sm" id="chkOk" title="聽過了，這裡是對的，不要再標示">這裡沒問題</button>
+          <button class="btn sm" id="chkFill" title="有聲音但沒字幕的地方，重新辨識一次補上">自動補上漏字</button>
+        </div>
+      </div>
       <ol id="subList" class="sublist"></ol>
       <div class="subfoot">
         <div id="textEditBar" class="notice" hidden>
@@ -118,6 +127,7 @@
           <button type="button" class="btn sm" id="subMergeUp" title="和上一句合併（在句子最前面按 Backspace 也可以）">↥ 合併上一句</button>
           <button type="button" class="btn sm" id="subMergeDown" title="和下一句合併（在句子最後面按 Delete 也可以）">↧ 合併下一句</button>
           <button type="button" class="btn sm" id="subSplit" title="從游標的位置分成兩句（Ctrl／⌘ + Enter）">✂ 從游標分開</button>
+          <button type="button" class="btn sm" id="subRedo" title="把這句的聲音再辨識一次，看過結果再決定要不要換">🎧 重新辨識</button>
         </div>
         <div class="subbar">
           <input id="subSearch" type="search" placeholder="🔍 搜尋" aria-label="搜尋字幕">
@@ -129,6 +139,7 @@
               <button role="menuitem" id="subAdd"><b>＋ 新增字幕</b><small>在播放頭的位置新增一句</small></button>
               <button role="menuitem" id="subImp"><b>匯入 SRT</b><small>放入已經有的字幕檔</small></button>
               <button role="menuitem" id="subSrt"><b>下載 SRT</b><small>上傳 YouTube 用</small></button>
+              <button role="menuitem" id="subCheck"><b>檢查字幕</b><small>時間對齊聲音，找出漏字的地方</small></button>
               <hr>
               <label class="menuchk"><input type="checkbox" id="textEdit"> 用文字剪影片（勾選句子，影片一起刪）</label>
               <label class="menuchk desk-only"><input type="checkbox" id="subInsp"> 顯示右邊屬性區（調整字幕時間）</label>
@@ -515,6 +526,7 @@
   <button role="menuitem" data-a="paste"><b>貼上到這裡</b><kbd>Ctrl V</kbd></button>
   <button role="menuitem" data-a="dup" data-need="sel"><b>複製一份放在後面</b><kbd>Ctrl D</kbd></button>
   <button role="menuitem" data-a="split" data-need="sel"><b>從這裡分成兩句</b></button>
+  <button role="menuitem" data-a="redo" data-need="sel"><b>重新辨識這句</b><small>覺得字不對時，再聽一次</small></button>
   <hr>
   <button role="menuitem" data-a="del" data-need="sel"><b>刪除這句</b><kbd>Delete</kbd></button>
 </div>

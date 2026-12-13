@@ -1,5 +1,6 @@
 import { Input, ALL_FORMATS, BlobSource, CanvasSink } from './vendor/mediabunny.min.mjs';
-import { transcribe, SVC, gpuReady } from './asr.js';
+import { transcribe, SVC, gpuReady, redo as asrRedo, loadPcm, loadRange } from './asr.js';
+import { findIssues, alignSubs, speechThr, redoRanges, dedupeLoops, charCount } from './subcheck.js';
 import { FONTS, fontCss, drawVisual, drawTitle, drawSubtitle, ensureFonts, COLOR0, COLOR_PRESETS, COLOR_GROUPS, COLOR_SLIDERS, hasColor, FITS, KENBURNS, TRANSITIONS, compose, SUB_PRESETS, OV_STYLES, OV_ANIMS, drawOverlay, LOGO_POS, drawLogo, gradedPixels, canGrade } from './render.js';
 import { analyzeAudio, toB64, fromB64, ENV_RATE, autoThreshold, speechRanges, waveformImage } from './analyze.js';
 import { exportVideo, codecSupported, aacSupported } from './export.js';
@@ -132,7 +133,7 @@ function afterRestore() { try { bindSubStyle(); } catch (e) {} if (sel && sel.ki
 
 let saveT = null;
 function changed(opts = {}) {
-  subsCache = null; duckCache = null; mkCache = null;
+  subsCache = null; issCache = null; duckCache = null; mkCache = null;
   const prevTotal = total; total = layout();
   // 背景音樂原本放到影片結尾的，影片變長變短時跟著調整
   if (prevTotal > 0 && Math.abs(prevTotal - total) > 0.01) for (const m of P.music) if (Math.abs(musicEnd(m) - prevTotal) < 0.15 && total > m.start + 0.5) m.dur = total - m.start;
@@ -441,6 +442,131 @@ $('cnNum').checked = store.get('cnNum', '0') === '1';
 $('cnNum').onchange = e => store.set('cnNum', e.target.checked ? '1' : '0');
 const finishText = t => $('cnNum').checked ? numToZh(t) : t;
 const buildSubs = segs => F.build(segs, buildOpts()).map(e => ({ id: uid(), start: e.start, end: e.end, text: finishText(e.text) }));
+/* 重新辨識的結果：字比原本多才換掉（沒字的地方直接補上） */
+function mergeRedo(segs, ranges, res) {
+  let out = segs.slice(), fixed = 0;
+  ranges.forEach(([ra, rb], i) => {
+    const N = (res[i] || []).map(g => ({ ...g, text: dedupeLoops(g.text) })).filter(g => g.text && g.text.trim() && g.end > g.start);
+    const mid = g => (g.start + g.end) / 2, inR = g => mid(g) >= ra && mid(g) < rb;
+    const old = out.filter(inR), oc = old.reduce((n, g) => n + charCount(g.text), 0);
+    const keep = old.length ? N : N.filter(g => mid(g) >= ra + 0.25 && mid(g) <= rb - 0.25 || N.length === 1);
+    const nc = keep.reduce((n, g) => n + charCount(g.text), 0);
+    if (!nc || nc <= oc * 1.15 + 1) return;
+    out = out.filter(g => !inR(g)).concat(keep); fixed++;
+  });
+  out.sort((p, q) => p.start - q.start);
+  return { segs: out, fixed };
+}
+/* ---------- 字幕檢查：黃色標出可能漏字、錯位的地方 ---------- */
+let issCache = null;
+function issuesOf(a) {
+  if (!a || !a._env || !a.subs || !a.subs.length) return null;
+  if (a._iss && a._issKey === issKey(a)) return a._iss;
+  const r = findIssues(a.subs, a._env, speechThr(a._env)), ok = new Set(a.ok || []);
+  const res = { gaps: r.gaps.filter(g => !ok.has('g' + g[0].toFixed(1))), bad: new Map() };
+  r.low.forEach(i => { if (!ok.has(a.subs[i].id)) res.bad.set(a.subs[i].id, '這句說了比較久，字卻很少，可能有漏字'); });
+  r.silent.forEach(i => { if (!ok.has(a.subs[i].id)) res.bad.set(a.subs[i].id, '這句的時間幾乎沒有聲音，可能時間跑掉或是多出來的字'); });
+  a._iss = res; a._issKey = issKey(a); return res;
+}
+const issKey = a => a.subs.length + '|' + a.subs.map(x => x.start.toFixed(2) + x.end.toFixed(2) + x.text.length).join(',').length + '|' + a.subs.reduce((n, x) => n + x.start + x.end * 3 + x.text.length * 7, 0).toFixed(2) + '|' + (a.ok || []).length;
+function assetIssues(a) { const r = issuesOf(a); return r ? r.gaps.length + r.bad.size : 0; }
+function tlIssues() {
+  if (issCache) return issCache;
+  const out = [];
+  for (const it of P.main) {
+    if (it.type !== 'clip') continue;
+    const a = asset(it.assetId), r = issuesOf(a); if (!r) continue;
+    for (const g of r.gaps) if (g[1] > it.in && g[0] < it.out) out.push({ kind: 'gap', s: tlOf(it, Math.max(g[0], it.in)), e: tlOf(it, Math.min(g[1], it.out)), aid: a.id, key: 'g' + g[0].toFixed(1), iid: it.id, why: '這裡有人說話，但沒有字幕' });
+    for (const x of a.subs) { const why = r.bad.get(x.id); if (why && x.end > it.in && x.start < it.out) out.push({ kind: 'sub', s: tlOf(it, Math.max(x.start, it.in)), e: tlOf(it, Math.min(x.end, it.out)), aid: a.id, key: x.id, sid: x.id, iid: it.id, why }); }
+  }
+  out.sort((p, q) => p.s - q.s);
+  return (issCache = out);
+}
+let issCur = -1;
+function renderChkBar() {
+  const L = tlIssues(), bar = $('chkBar'); if (!bar) return;
+  bar.hidden = !L.length; if (!L.length) return;
+  const gaps = L.filter(x => x.kind === 'gap').length;
+  $('chkText').innerHTML = '⚠ 有 <b>' + L.length + '</b> 個地方可能漏字或對不上（黃色標示）' + (issCur >= 0 && L[issCur] ? '<br><small>' + fmtShort(L[issCur].s) + '　' + esc(L[issCur].why) + '</small>' : '');
+  $('chkFill').hidden = !gaps;
+}
+function gotoIssue(dir = 1) {
+  const L = tlIssues(); if (!L.length) return;
+  let k = dir > 0 ? L.findIndex(x => x.s > P.t + 0.05) : L.map(x => x.s < P.t - 0.05).lastIndexOf(true);
+  if (k < 0) k = dir > 0 ? 0 : L.length - 1;
+  issCur = k; const x = L[k]; if (playing) pause();
+  setTime(Math.max(0, x.s - (x.kind === 'gap' ? 0.3 : 0)) + 0.001, true);
+  if (x.kind === 'sub') { const list = tlSubs(), i = list.findIndex(s => s.sid === x.sid && s.iid === x.iid); select({ kind: 'sub', aid: x.aid, sid: x.sid, iid: x.iid }, true); renderInspector(); if (i >= 0) revealSubRow(i); }
+  renderChkBar();
+}
+function issueOk() {
+  const L = tlIssues(); let x = L[issCur];
+  if (!x || !(P.t >= x.s - 0.4 && P.t <= x.e + 0.4)) x = L.find(y => P.t >= y.s - 0.4 && P.t <= y.e + 0.4);
+  if (!x) return toast('先按「下一個」跳到要檢查的地方');
+  const a = asset(x.aid); commit(); (a.ok = a.ok || []).push(x.key); changed(); toast('好，這裡不再標示');
+  gotoIssue(1);
+}
+function markOk(aid, sid) { const a = asset(aid); if (a && a._iss && a._iss.bad.has(sid) && !(a.ok || []).includes(sid)) { (a.ok = a.ok || []).push(sid); issCache = null; } }
+/* 檢查字幕：對齊聲音，有聲音卻沒字的地方可以重新辨識補上 */
+async function checkSubs() {
+  const as = P.assets.filter(a => a.subs && a.subs.length);
+  if (!as.length) return toast('還沒有字幕可以檢查');
+  const wait = as.filter(a => !a._env); if (wait.length) { ensureEnvAll(); return toast('聲音還在分析中，等素材的「分析聲音」跑完再按一次'); }
+  commit();
+  for (const a of as) alignSubs(a.subs, a._env, speechThr(a._env));
+  changed();
+  const n = tlIssues().length;
+  toast('已把字幕時間對齊聲音' + (n ? '。有 ' + n + ' 個地方用黃色標出來，按「下一個」逐一看' : '，沒有發現漏字'), 5000);
+  if (n) { switchTab('subs'); gotoIssue(1); }
+}
+/* 重新辨識選取的這句：只抽這句前後的聲音，結果給你看過再決定要不要換 */
+let reCtrl = null;
+async function reRecognize() {
+  if (!sel || sel.kind !== 'sub') return toast('先點選一句字幕');
+  if (asrRunning || fillCtrl || reCtrl) return toast('正在辨識其他地方，等它做完再試');
+  const a = asset(sel.aid), o = a && a.subs.find(x => x.id === sel.sid); if (!o) return;
+  if (!files.has(a.id)) return toast('請先重新連結這支影片');
+  if (store.get('engine', 'local') === 'api' && !$('apiKey').value.trim()) { toast('雲端辨識要先到「設定」填 API 金鑰'); switchTab('settings'); return; }
+  reCtrl = new AbortController(); const t0 = Math.max(0, o.start - 0.3), t1 = o.end + 0.3;
+  toast('重新聽這句中…（第一次用本機辨識要先載入模型）', 60000);
+  try {
+    const { pcm, base } = await loadRange(files.get(a.id), t0, t1, reCtrl.signal);
+    const [res] = await asrRedo(pcm, [[t0 - base, t1 - base]], asrCfg(), () => {}, reCtrl.signal, st => toast(st, 60000));
+    const segs = (res || []).map(g => ({ start: g.start + base, end: g.end + base, text: dedupeLoops(g.text) }));
+    const nt = buildSubs(segs).map(x => x.text).reduce((x, y) => x ? joinText(x, y) : y, '');
+    if (!nt) { toast('重新聽了還是辨識不出字，可能是音樂或雜音', 4000); return; }
+    if (nt === o.text) { toast('重新辨識的結果跟現在一樣：「' + nt + '」', 4000); return; }
+    if (!await ask('原本：' + o.text + '\n重新辨識：' + nt + '\n\n要換成新的嗎？（換了之後可以按復原）', '換成新的')) { toast('保留原本的字'); return; }
+    commit(); o.text = nt; (a.ok = a.ok || []).push(o.id); subsCache = null; subRowsKey = ''; changed(); renderSubList(); if (!playing) draw();
+    toast('已換成新的辨識結果');
+  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('重新辨識失敗：' + e.message, 5000); } }
+  finally { reCtrl = null; }
+}
+let fillCtrl = null;
+async function fillGaps() {
+  if (asrRunning) return toast('正在產生字幕，等它做完再補');
+  if (fillCtrl) { fillCtrl.abort(); return; }
+  const as = P.assets.filter(a => { const r = issuesOf(a); return r && r.gaps.length && files.has(a.id); });
+  if (!as.length) return toast(P.assets.some(a => (issuesOf(a) || { gaps: [] }).gaps.length) ? '請先重新連結影片' : '沒有需要補的地方');
+  if (store.get('engine', 'local') === 'api' && !$('apiKey').value.trim()) { toast('雲端辨識要先到「設定」填 API 金鑰'); switchTab('settings'); return; }
+  fillCtrl = new AbortController(); $('chkFill').textContent = '停止'; let added = 0;
+  const st = t => { $('chkText').textContent = t; };
+  try {
+    for (const a of as) {
+      const gaps = issuesOf(a).gaps.slice(), ranges = redoRanges(gaps);
+      const { pcm, env } = await loadPcm(files.get(a.id), t => st('「' + a.name + '」' + t), fillCtrl.signal);
+      const res = await asrRedo(pcm, ranges, asrCfg(), (p, k, n) => st('「' + a.name + '」補漏字：重新聽 ' + k + '/' + n + ' 段'), fillCtrl.signal, st);
+      const segs = [];
+      ranges.forEach(([ra, rb], i) => (res[i] || []).forEach(g => { const m = (g.start + g.end) / 2; if (m >= ra + 0.25 && m <= rb - 0.25 || (res[i] || []).length === 1) segs.push({ ...g, text: dedupeLoops(g.text) }); }));
+      const fresh = buildSubs(segs).filter(x => gaps.some(g => (x.start + x.end) / 2 >= g[0] - 0.3 && (x.start + x.end) / 2 <= g[1] + 0.3) && !a.subs.some(y => x.start < y.end - 0.1 && x.end > y.start + 0.1));
+      if (!fresh.length) continue;
+      commit(); a.subs.push(...fresh); a.subs.sort((p, q) => p.start - q.start); alignSubs(a.subs, a._env || env, speechThr(a._env || env)); added += fresh.length;
+      changed();
+    }
+    toast(added ? '補上了 ' + added + ' 句，已用一般顏色顯示；沒補到的地方還是黃色，請手動聽一下' : '重新聽過，還是辨識不出字（可能是音樂或雜音），可以按「沒問題」略過', 6000);
+  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('補漏字失敗：' + e.message, 5000); } }
+  fillCtrl = null; $('chkFill').textContent = '自動補上漏字'; renderChkBar();
+}
 // 只改文字、不動時間：讓匯入的 SRT 也能套用規則
 function applyRulesToText(t, o) {
   let x = String(t);
@@ -472,12 +598,23 @@ async function runAsr() {
     const id = asrQueue.shift(), a = asset(id); if (!a) continue;
     asrRunning = id; asrCtrl = new AbortController();
     try {
-      await transcribe(files.get(id), asrCfg(), a.raw.until, async (segs, until) => {
+      const cfg = asrCfg(), R = await transcribe(files.get(id), cfg, a.raw.until, async (segs, until) => {
         a.raw.segs.push(...segs); a.raw.until = until; scheduleSave();
       }, (st, p) => { a._st = st; if (p != null) a._p = p; renderAssetsThrottled(); }, asrCtrl.signal);
+      if (!a.env && R.env) { a._env = R.env; a.env = toB64(R.env); a._wave = waveformImage(R.env); }
+      // 檢查：有聲音卻沒字、字太少的地方，重新辨識一次補上
+      const thr = speechThr(R.env);
+      let segs = a.raw.segs.map(g => ({ ...g, text: dedupeLoops(g.text) }));
+      const iss = findIssues(segs, R.env, thr), ranges = redoRanges([...iss.gaps, ...iss.low.map(i => [segs[i].start, segs[i].end])]).slice(0, 200);
+      let fixed = 0;
+      if (ranges.length) {
+        const res = await asrRedo(R.pcm, ranges, cfg, (p, k, n) => { a._st = '檢查漏字：重新聽 ' + k + '/' + n + ' 段'; a._p = 0.9 + p * 0.1; renderAssetsThrottled(); }, asrCtrl.signal, st => { a._st = st; renderAssetsThrottled(); });
+        ({ segs, fixed } = mergeRedo(segs, ranges, res));
+      }
       commit();
-      a.raw.done = true; a.subs = buildSubs(a.raw.segs); a._st = ''; a._p = null;
-      toast('「' + a.name + '」的字幕完成了，共 ' + a.subs.length + ' 句');
+      a.raw.segs = segs; a.raw.done = true; a.subs = buildSubs(segs); alignSubs(a.subs, R.env, thr); a.ok = []; a._st = ''; a._p = null;
+      const left = assetIssues(a);
+      toast('「' + a.name + '」的字幕完成了，共 ' + a.subs.length + ' 句' + (fixed ? '，補回 ' + fixed + ' 段漏掉的字' : '') + (left ? '；還有 ' + left + ' 個地方用黃色標出來，請看一下' : ''), 6000);
       changed();
     } catch (e) {
       a._p = null;
@@ -859,13 +996,16 @@ function renderRuler() {
 function renderSubBlocks() {
   const list = tlSubs(), a = scrollEl.scrollLeft / px - 5, b = (scrollEl.scrollLeft + scrollEl.clientWidth) / px + 5;
   let html = '', count = 0;
+  const iss = tlIssues(), bad = new Map(iss.filter(x => x.kind === 'sub').map(x => [x.sid + '|' + x.iid, x.why]));
+  for (const g of iss) if (g.kind === 'gap' && g.e >= a && g.s <= b) html += `<div class="sgap" style="left:${g.s * px}px;width:${Math.max(3, (g.e - g.s) * px)}px" title="${g.why}"></div>`;
   for (let k = 0; k < list.length; k++) {
     const s = list[k]; if (s.e < a || s.s > b) continue;
     if (++count > 600) break;
-    const w = (s.e - s.s) * px;
-    html += `<div class="sb${sel && sel.kind === 'sub' && sel.sid === s.sid && sel.iid === s.iid ? ' sel' : ''}" data-k="${k}" style="left:${s.s * px}px;width:${Math.max(2, w - 1)}px" title="${esc(s.text)}">${w > 14 ? '<span class="h l"></span>' : ''}${w > 24 ? `<span class="tx">${esc(s.text)}</span>` : ''}${w > 14 ? '<span class="h r"></span>' : ''}</div>`;
+    const w = (s.e - s.s) * px, why = bad.get(s.sid + '|' + s.iid);
+    html += `<div class="sb${sel && sel.kind === 'sub' && sel.sid === s.sid && sel.iid === s.iid ? ' sel' : ''}${why ? ' warn' : ''}" data-k="${k}" style="left:${s.s * px}px;width:${Math.max(2, w - 1)}px" title="${why ? '⚠ ' + why + '：' : ''}${esc(s.text)}">${w > 14 ? '<span class="h l"></span>' : ''}${w > 24 ? `<span class="tx">${esc(s.text)}</span>` : ''}${w > 14 ? '<span class="h r"></span>' : ''}</div>`;
   }
   trackSubs.innerHTML = html;
+  renderChkBar();
 }
 function placePlayhead() { $('playhead').style.left = (P.t * px) + 'px'; }
 function followPlayhead() {
@@ -1030,7 +1170,7 @@ trackSubs.addEventListener('contextmenu', e => {
 });
 $('sbMenu').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return; const t = +$('sbMenu').dataset.t; $('sbMenu').hidden = true;
-  ({ copy: copySub, paste: () => pasteSubAt(t), dup: dupSub, split: () => { const list = tlSubs(), k = sel ? list.findIndex(x => x.sid === sel.sid && x.iid === sel.iid) : -1, s = list[k]; if (!s) return; const tt = t > s.s + 0.05 && t < s.e - 0.05 ? t : (s.s + s.e) / 2; setTime(tt, true); splitSubAtTime(k, tt); }, edit: () => { switchTab('subs'); const s = sel && tlSubs().findIndex(x => x.sid === sel.sid && x.iid === sel.iid); const li = document.querySelector(`#subList li[data-k="${s}"]`); if (li) { li.scrollIntoView({ block: 'center' }); li.querySelector('textarea').focus(); } }, del: deleteSel })[b.dataset.a]();
+  ({ copy: copySub, paste: () => pasteSubAt(t), dup: dupSub, redo: reRecognize, split: () => { const list = tlSubs(), k = sel ? list.findIndex(x => x.sid === sel.sid && x.iid === sel.iid) : -1, s = list[k]; if (!s) return; const tt = t > s.s + 0.05 && t < s.e - 0.05 ? t : (s.s + s.e) / 2; setTime(tt, true); splitSubAtTime(k, tt); }, edit: () => { switchTab('subs'); const s = sel && tlSubs().findIndex(x => x.sid === sel.sid && x.iid === sel.iid); const li = document.querySelector(`#subList li[data-k="${s}"]`); if (li) { li.scrollIntoView({ block: 'center' }); li.querySelector('textarea').focus(); } }, del: deleteSel })[b.dataset.a]();
 });
 document.addEventListener('pointerdown', e => { if (!$('sbMenu').hidden && !$('sbMenu').contains(e.target)) $('sbMenu').hidden = true; });
 
@@ -2028,7 +2168,7 @@ let subRowsKey = '', restoringFocus = false;
 function renderSubList(onlyMarks) {
   const list = tlSubs(), q = $('subSearch').value.trim();
   $('subCount').textContent = list.length ? '共 ' + list.length + ' 句' + (q ? '（篩選中）' : '') : '還沒有字幕。到「素材」按「自動產生字幕」，或按「＋ 新增字幕」自己打。';
-  const key = list.map(s => s.sid + s.iid).join(',') + '|' + q + '|' + textMode;
+  const key = list.map(s => s.sid + s.iid).join(',') + '|' + q + '|' + textMode + '|' + tlIssues().length;
   const ol = $('subList');
   if (onlyMarks && key === subRowsKey) { markSubRows(); return; }
   subRowsKey = key;
@@ -2043,6 +2183,7 @@ function renderSubList(onlyMarks) {
     const key = s.sid + '|' + s.iid;
     li.innerHTML = `${textMode ? `<input type="checkbox" class="pick" aria-label="勾選" ${picked.has(key) ? 'checked' : ''}>` : ''}<span class="n" aria-label="第 ${k + 1} 句">${k + 1}</span><button class="t" title="跳到這裡">${fmtShort(s.s)}</button><textarea rows="1" aria-label="字幕文字">${esc(s.text)}</textarea>`;
     if (textMode) li.classList.add('tm');
+    { const r = issuesOf(asset(s.aid)), why = r && r.bad.get(s.sid); if (why) { li.classList.add('warn'); li.title = '⚠ ' + why; } }
     frag.append(li);
   });
   ol.append(frag); markSubRows(); fitSubRows();
@@ -2109,7 +2250,7 @@ $('subList').addEventListener('input', e => {
   if (e.target.classList.contains('pick')) return;
   const li = e.target.closest('li'), s = tlSubs()[+li.dataset.k]; if (!s) return;
   const a = asset(s.aid), o = a.subs.find(x => x.id === s.sid); if (!o) return;
-  o.text = e.target.value.replace(/\n/g, ' '); s.text = o.text; fitSubRows(e.target); renderSubBlocks(); if (!playing) draw(); scheduleSave();
+  o.text = e.target.value.replace(/\n/g, ' '); s.text = o.text; markOk(s.aid, s.sid); li.classList.remove('warn'); li.title = ''; fitSubRows(e.target); renderSubBlocks(); if (!playing) draw(); scheduleSave();
 });
 // 注音、拼音選字中（輸入法組字）不要攔截方向鍵、Enter、Backspace
 let imeBusy = false, imeT = 0;
@@ -2129,6 +2270,12 @@ $('subList').addEventListener('keydown', e => {
   }
 });
 $('subSearch').oninput = () => renderSubList();
+$('chkNext').onclick = () => gotoIssue(1);
+$('chkPrev').onclick = () => gotoIssue(-1);
+$('chkOk').onclick = issueOk;
+$('chkFill').onclick = fillGaps;
+$('subRedo').onclick = () => { if (subFocusK >= 0) { const s = tlSubs()[subFocusK]; if (s) sel = { kind: 'sub', aid: s.aid, sid: s.sid, iid: s.iid }; } reRecognize(); };
+$('subCheck').onclick = checkSubs;
 /* ---------- 合併／分開字幕 ---------- */
 let subFocusK = -1;
 const subRef = k => { const s = tlSubs()[k]; if (!s) return null; const a = asset(s.aid); const i = a && a.subs ? a.subs.findIndex(x => x.id === s.sid) : -1; return i < 0 ? null : { s, a, i, o: a.subs[i] }; };

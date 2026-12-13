@@ -1,5 +1,7 @@
 // 自動字幕引擎（沿用「字幕稿產生器」）：抽音軌 → 本機 Whisper 或雲端 API → 原始片段
 import { Input, ALL_FORMATS, BlobSource, AudioBufferSink } from './vendor/mediabunny.min.mjs';
+import { ENV_RATE } from './analyze.js';
+import { speechThr } from './subcheck.js';
 
 export const SR = 16000;
 export const SVC = {
@@ -75,7 +77,7 @@ try { await caches.open('vedit-probe'); } catch (e) { env.useBrowserCache = fals
 let asr = null;
 self.onmessage = async (e) => { const m = e.data; try {
   if (m.type === 'load') { asr = await pipeline('automatic-speech-recognition', m.model, { device: m.device, dtype: m.dtype, progress_callback: (p) => self.postMessage({ type: 'dl', p }) }); self.postMessage({ type: 'ready' }); }
-  else if (m.type === 'run') { const o = await asr(m.audio, { language: 'chinese', task: 'transcribe', return_timestamps: true, chunk_length_s: 30, stride_length_s: 5 }); self.postMessage({ type: 'result', chunks: o.chunks || [{ timestamp: [0, null], text: o.text || '' }] }); }
+  else if (m.type === 'run') { const opt = { language: 'chinese', task: 'transcribe', return_timestamps: true }; if (m.audio.length > 16000 * 29) { opt.chunk_length_s = 30; opt.stride_length_s = 5; } const o = await asr(m.audio, opt); self.postMessage({ type: 'result', chunks: o.chunks || [{ timestamp: [0, null], text: o.text || '' }] }); }
 } catch (err) { self.postMessage({ type: 'error', msg: (err && err.message) || String(err) }); } };`;
 function killWorker() { if (worker) worker.terminate(); worker = null; workerKey = ''; if (pending) { pending.rej(abortErr()); pending = null; } }
 function call(msg, transfer, onDl) {
@@ -100,17 +102,30 @@ async function ensureWorker(model, onStatus) {
   });
   workerKey = key;
 }
-async function transcribeLocal(pcm, start, cfg, onBlock, onp, signal, onStatus) {
+/* 一小段（30 秒內）整段丟給 Whisper，不讓它自己切塊：自己切塊時接縫的地方常常漏字 */
+async function localPiece(pcm, a, b) {
+  const audio = pcm.read(a, b);
+  const r = await call({ type: 'run', audio }, [audio.buffer]);
+  const off = a / SR, segs = [];
+  for (const c of r.chunks) { const [s, e] = c.timestamp || [0, null]; segs.push({ start: off + Math.max(0, s || 0), end: e == null ? b / SR : Math.min(b / SR, off + e), text: c.text }); }
+  return segs;
+}
+async function transcribeLocal(pcm, start, cfg, onBlock, onp, signal, onStatus, env, thr) {
   await ensureWorker(cfg.model, onStatus);
   const bl = blocks(pcm, SR * 120, start);
   const stopper = () => killWorker(); signal.addEventListener('abort', stopper, { once: true });
   try {
     for (let k = 0; k < bl.length; k++) {
       const [a, b] = bl[k]; onp(a / pcm.len, k + 1, bl.length);
-      const audio = pcm.read(a, b);
-      const r = await call({ type: 'run', audio }, [audio.buffer]);
-      const off = a / SR, segs = [];
-      for (const c of r.chunks) { const [s, e] = c.timestamp || [0, null]; segs.push({ start: off + (s || 0), end: e == null ? b / SR : off + e, text: c.text }); }
+      const segs = [];
+      // 在說話的停頓處切成 25 秒左右的小段
+      let p = a;
+      while (p < b) {
+        let q = p + SR * 25 >= b - SR * 3 ? b : findCut(pcm, p + SR * 25, SR * 8);
+        if (q <= p + SR) q = Math.min(b, p + SR * 25);
+        if (hasSpeech(env, thr - 12, p / SR, q / SR)) segs.push(...await localPiece(pcm, p, q));
+        p = q;
+      }
       await onBlock(segs, b);
     }
   } finally { signal.removeEventListener('abort', stopper); }
@@ -159,13 +174,73 @@ export async function transcribe(file, cfg, resumeAt, onBlock, onStatus, signal)
   const tag = resumeAt > 0 ? '（接續）' : '';
   onStatus('抽取聲音 0%' + tag, 0);
   const pcm = await extract(file, p => onStatus('抽取聲音 ' + Math.round(p * 100) + '%' + tag, p * 0.1), signal);
-  const dur = pcm.len / SR;
+  const dur = pcm.len / SR, env = pcmEnv(pcm), thr = speechThr(env);
   const start = Math.min(pcm.len, Math.round(resumeAt * SR));
   if (start < pcm.len - SR * 0.5) {
     const run = cfg.engine === 'api' ? transcribeApi : transcribeLocal;
     await run(pcm, start, cfg, (segs, end) => onBlock(segs, end / SR),
-      (p, k, n) => onStatus('辨識中 ' + Math.round(p * 100) + '%（第 ' + k + '/' + n + ' 段）' + tag, 0.1 + p * 0.9), signal, s => onStatus(s));
+      (p, k, n) => onStatus('辨識中 ' + Math.round(p * 100) + '%（第 ' + k + '/' + n + ' 段）' + tag, 0.1 + p * 0.8), signal, s => onStatus(s), env, thr);
   }
-  return dur;
+  return { dur, pcm, env };
+}
+/** 只抽一小段聲音（秒）。回傳 { pcm, base }：pcm 第 0 個樣本是 base 秒 */
+export async function loadRange(file, t0, t1, signal) {
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track || !(await track.canDecode())) throw new Error('讀不到這支影片的聲音');
+    const pcm = new Pcm(); let rs = null, base = 0;
+    for await (const wb of new AudioBufferSink(track).buffers(Math.max(0, t0 - 0.5), t1 + 0.5)) {
+      if (signal && signal.aborted) throw abortErr();
+      const buf = wb.buffer; if (!rs) { rs = new Resampler(buf.sampleRate); base = wb.timestamp; }
+      const n = buf.length, chs = buf.numberOfChannels, mono = new Float32Array(n);
+      for (let c = 0; c < chs; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i]; }
+      if (chs > 1) for (let i = 0; i < n; i++) mono[i] /= chs;
+      pcm.push(rs.process(mono));
+    }
+    return { pcm, base };
+  } finally { try { input.dispose && input.dispose(); } catch (e) {} }
+}
+/** 只抽聲音（給「檢查字幕」補漏字用） */
+export async function loadPcm(file, onStatus, signal) {
+  const pcm = await extract(file, p => onStatus('抽取聲音 ' + Math.round(p * 100) + '%', p), signal);
+  return { pcm, env: pcmEnv(pcm) };
+}
+/**
+ * 重新辨識幾個小範圍（秒）。回傳每個範圍的片段陣列。
+ */
+export async function redo(pcm, ranges, cfg, onp, signal, onStatus) {
+  const out = [];
+  if (cfg.engine === 'api') { if (!cfg.apiKey) throw new Error('請先到「設定」填入 API 金鑰'); }
+  else await ensureWorker(cfg.model, onStatus);
+  const stopper = () => killWorker(); if (cfg.engine !== 'api') signal.addEventListener('abort', stopper, { once: true });
+  try {
+    for (let k = 0; k < ranges.length; k++) {
+      if (signal.aborted) throw abortErr();
+      onp(k / ranges.length, k + 1, ranges.length);
+      const a = Math.max(0, Math.round(ranges[k][0] * SR)), b = Math.min(pcm.len, Math.round(ranges[k][1] * SR));
+      if (b - a < SR * 0.3) { out.push([]); continue; }
+      if (cfg.engine === 'api') {
+        const res = await apiChunk(wav(pcm.read(a, b)), cfg, signal, s => onStatus('伺服器忙碌，' + Math.round(s) + ' 秒後重試…'));
+        out.push(res.map(s => ({ start: a / SR + (+s.start || 0), end: s.end == null ? b / SR : Math.min(b / SR, a / SR + (+s.end)), text: s.text })));
+      } else out.push(await localPiece(pcm, a, b));
+    }
+  } finally { signal.removeEventListener('abort', stopper); }
+  return out;
+}
+/* 每 0.05 秒的音量（和 analyze.js 同一種刻度：0＝-70 dB，255＝0 dB） */
+function pcmEnv(pcm) {
+  const W = SR / ENV_RATE, n = Math.ceil(pcm.len / W), out = new Uint8Array(n);
+  for (let f = 0; f < n; f++) {
+    const x = pcm.read(f * W, (f + 1) * W); let acc = 0; for (let i = 0; i < x.length; i++) acc += x[i] * x[i];
+    const rms = x.length ? Math.sqrt(acc / x.length) : 0, db = rms > 0 ? 20 * Math.log10(rms) : -70;
+    out[f] = Math.round(Math.max(0, Math.min(1, (db + 70) / 70)) * 255);
+  }
+  return out;
+}
+function hasSpeech(env, thr, a, b) {
+  if (!env) return true;
+  let n = 0; for (let i = Math.floor(a * ENV_RATE); i < Math.min(env.length, Math.ceil(b * ENV_RATE)); i++) if (env[i] >= thr) n++;
+  return n >= 4; // 至少 0.2 秒有聲音才送去辨識，整段安靜就跳過（避免 Whisper 亂冒字）
 }
 export function stopWorker() { killWorker(); }
